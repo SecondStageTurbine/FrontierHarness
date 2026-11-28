@@ -9,7 +9,7 @@ import secrets
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from fastapi import HTTPException, Request
+from fastapi import File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 
 from . import (
@@ -1008,6 +1008,15 @@ def install_desktop_routes(app,store,runner,user,scoped,create_session):
     async def cli_sessions(tenant_id:str,project_id:str,request:Request):
         scoped(request,tenant_id)
         return await asyncio.to_thread(maintenance.cli_conversations,store,tenant_id,store.get(tenant_id,'projects',project_id))
+
+    @app.post('/api/t/{tenant_id}/claude-chat-export')
+    async def claude_chat_export(tenant_id:str,request:Request,file:UploadFile=File(...)):
+        """A claude.ai data export; its conversations join the resume picker in every project."""
+        scoped(request,tenant_id)
+        raw=await file.read(500_000_001)
+        if len(raw)>500_000_000:
+            raise ValueError('The export must be smaller than 500 MB.')
+        return {'conversations':await asyncio.to_thread(maintenance.save_chat_export,store,tenant_id,raw)}
 
     @app.post('/api/t/{tenant_id}/projects/{project_id}/cli-sessions/resume')
     async def cli_resume(tenant_id:str,project_id:str,payload:ResumeCliInput,request:Request):

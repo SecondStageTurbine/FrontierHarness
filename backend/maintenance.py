@@ -3,6 +3,9 @@ import asyncio
 import json
 import re
 import shutil
+import zipfile
+from functools import lru_cache
+from io import BytesIO
 from pathlib import Path
 
 from . import localprocess
@@ -180,9 +183,91 @@ def import_history(store, tenant_id, project, sources=('claude', 'codex')):
 READERS = {'claude': read_claude, 'codex': read_codex}
 
 
+# ── Claude Chat (claude.ai) ──
+# Those conversations live on Anthropic's servers, not this computer. Settings → Privacy → Export data
+# on claude.ai emails a zip holding conversations.json; Frontier keeps that file per workspace.
+
+def chat_export_file(store, tenant_id):
+    return store.directory/'claude-chat'/(re.sub(r'[^A-Za-z0-9_-]', '_', tenant_id) + '.json')
+
+
+def chat_records(data):
+    """The conversations in one decoded JSON file: a list of them, or a single one."""
+    found = data if isinstance(data, list) else [data]
+    return [c for c in found if isinstance(c, dict) and 'chat_messages' in c and c.get('uuid')]
+
+
+def save_chat_export(store, tenant_id, raw):
+    """A claude.ai export kept for the resume picker: the zip (or any of its parts), or a JSON file from it.
+    Each upload merges into what came before by conversation id, so parts and later exports add up."""
+    blobs = [raw]
+    if raw[:2] == b'PK':
+        try:
+            with zipfile.ZipFile(BytesIO(raw)) as archive:
+                blobs = [archive.read(n) for n in archive.namelist() if n.lower().endswith('.json')]
+        except zipfile.BadZipFile:
+            raise ValueError('That file is not a readable zip.') from None
+    found = []
+    for blob in blobs:
+        try:
+            found += chat_records(json.loads(blob.decode('utf-8-sig')))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            continue
+    if not found:
+        raise ValueError('No Claude Chat conversations were found in that file. Upload the conversations zip from your claude.ai export.')
+    file = chat_export_file(store, tenant_id)
+    file.parent.mkdir(exist_ok=True)
+    merged = {c['uuid']: c for c in (chat_records(json.loads(file.read_text(encoding='utf-8'))) if file.is_file() else [])}
+    merged.update((c['uuid'], c) for c in found)
+    file.write_text(json.dumps(list(merged.values())), encoding='utf-8')
+    return len(read_chat_export(store, tenant_id))
+
+
+def chat_conversation(raw):
+    """One claude.ai conversation in the shape the importer takes, or None without both sides speaking."""
+    messages = []
+    for m in raw.get('chat_messages') or []:
+        role = {'human': 'user', 'assistant': 'assistant'}.get(m.get('sender'))
+        parts = [c.get('text', '') for c in m.get('content') or [] if isinstance(c, dict) and c.get('type') == 'text']
+        text = ('\n\n'.join(p for p in parts if p) or m.get('text') or '').strip()
+        for a in m.get('attachments') or []:  # Pasted and uploaded text comes as extracted_content.
+            if a.get('extracted_content'):
+                text += f"\n\n[Attached {a.get('file_name') or 'file'}]\n{a['extracted_content']}"
+        if not role or not text:
+            continue
+        stamp = m.get('created_at') or raw.get('created_at') or now()
+        if messages and messages[-1]['role'] == role:
+            messages[-1]['content'] = (messages[-1]['content'] + '\n\n' + text)[:40000]
+            continue
+        messages.append({'id': uid(), 'role': role, 'content': text[:40000], 'created_at': stamp,
+                         **({'status': 'complete', 'finished_at': stamp, 'model_name': 'Claude Chat (imported)', 'provider': 'claude_chat', 'changes': []} if role == 'assistant' else {})})
+    if not raw.get('uuid') or not (any(m['role'] == 'user' for m in messages) and any(m['role'] == 'assistant' for m in messages)):
+        return None
+    first = next(m['content'] for m in messages if m['role'] == 'user')
+    return {'source': 'claude_chat', 'key': raw['uuid'], 'name': ((raw.get('name') or '').strip() or first.splitlines()[0])[:80],
+            'messages': messages, 'created_at': raw.get('created_at') or messages[0]['created_at']}
+
+
+@lru_cache(maxsize=4)
+def _chat_items(path, mtime):
+    found = (chat_conversation(c) for c in chat_records(json.loads(Path(path).read_text(encoding='utf-8-sig'))))
+    return [i for i in found if i]
+
+
+def read_chat_export(store, tenant_id):
+    file = chat_export_file(store, tenant_id)
+    if not file.is_file():
+        return []
+    # ponytail: whole export parsed once per file version; fine for thousands of chats.
+    return [{**i, 'messages': [dict(m, id=uid()) for m in i['messages']]} for i in _chat_items(str(file), file.stat().st_mtime)]
+
+
 def native_of(source, key, count):
     """The tool's own session behind an imported conversation. The next turn by the same tool resumes
-    it natively, sending only the messages after `upto`; any other agent replays the transcript."""
+    it natively, sending only the messages after `upto`; any other agent replays the transcript.
+    A Claude Chat conversation has no local session to resume, so every agent replays it."""
+    if source == 'claude_chat':
+        return None
     return {'provider': 'claude_cli' if source == 'claude' else 'codex_cli', 'id': key, 'upto': count}
 
 
@@ -198,13 +283,14 @@ def cli_conversations(store, tenant_id, project):
     """Recent Claude and Codex conversations about this folder, newest first, for the resume picker."""
     imported = {s['imported_key']: s['id'] for s in store.list(tenant_id, 'sessions') if s.get('imported_key') and s.get('project_id') == project['id']}
     rows = []
-    for source, reader in READERS.items():
-        for item in reader(project['root']):
-            first = next(m['content'] for m in item['messages'] if m['role'] == 'user')
-            rows.append({'source': source, 'key': item['key'], 'name': item['name'], 'first': first[:300], 'created_at': item['created_at'],
-                         'updated_at': item['messages'][-1]['created_at'], 'messages': len(item['messages']),
-                         'session_id': imported.get(f'{source}:{item["key"]}')})
-    return sorted(rows, key=lambda r: r['updated_at'], reverse=True)[:40]
+    found = [(source, item) for source, reader in READERS.items() for item in reader(project['root'])]
+    found += [('claude_chat', item) for item in read_chat_export(store, tenant_id)]
+    for source, item in found:
+        first = next(m['content'] for m in item['messages'] if m['role'] == 'user')
+        rows.append({'source': source, 'key': item['key'], 'name': item['name'], 'first': first[:300], 'created_at': item['created_at'],
+                     'updated_at': item['messages'][-1]['created_at'], 'messages': len(item['messages']),
+                     'session_id': imported.get(f'{source}:{item["key"]}')})
+    return sorted(rows, key=lambda r: r['updated_at'], reverse=True)[:80]
 
 
 def resume_cli(store, tenant_id, project, source, key):
@@ -212,6 +298,8 @@ def resume_cli(store, tenant_id, project, source, key):
     if source == 'claude':  # Its file is named by the key: read that one, not every conversation.
         file = claude_folder(project['root'])/f'{key}.jsonl'
         item = claude_conversation(file) if Path(key).name == key and file.is_file() else None
+    elif source == 'claude_chat':
+        item = next((i for i in read_chat_export(store, tenant_id) if i['key'] == key), None)
     else:
         item = next((i for i in READERS[source](project['root']) if i['key'] == key), None)
     if item is None:

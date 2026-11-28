@@ -202,7 +202,7 @@ class HistoryImportInput(StrictModel):
     roots: list[str] = Field(min_length=1, max_length=50)
 
 class ResumeCliInput(StrictModel):
-    source: Literal['claude', 'codex']
+    source: Literal['claude', 'codex', 'claude_chat']
     key: str = Field(min_length=1, max_length=200)
 
 class InstructionInput(StrictModel):

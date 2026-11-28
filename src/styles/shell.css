@@ -388,7 +388,7 @@ body{overflow:hidden}
 .resume-list>button{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:10px;text-align:left;padding:8px 10px;background:var(--card);border:1px solid var(--border);border-radius:8px}
 .resume-list>button:hover:not(:disabled){border-color:var(--accent)}
 .resume-source{font-size:11px;padding:2px 6px;border-radius:4px;background:var(--elevated);color:var(--muted)}
-.resume-source.claude{color:#d97757}.resume-source.codex{color:#10a37f}
+.resume-source.claude,.resume-source.claude_chat{color:#d97757}.resume-source.codex{color:#10a37f}
 .resume-text{display:flex;flex-direction:column;min-width:0}
 .resume-text strong,.resume-text small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .resume-text small,.resume-meta small{color:var(--subtle)}

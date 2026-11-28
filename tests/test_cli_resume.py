@@ -1,7 +1,12 @@
 """Resuming a Claude or Codex conversation from the command line: the picker, and the tool's own session continued natively."""
 import asyncio
+import io
 import json
+import zipfile
 from pathlib import Path
+
+import pytest
+
 from backend import maintenance
 from backend.agent import AgentRunner
 from backend.broker import AgentResult, ProviderError, agent_argv
@@ -172,3 +177,35 @@ def test_subscription_limits_read_both_plans_and_back_off_when_refused(tmp_path,
     assert claude['error'] == 'rate limited' and codex['plan'] == 'pro' and codex['limits'][0]['label'] == 'Week' and codex['limits'][0]['percent'] == 11
     maintenance.subscription_limits(force=True)
     assert sum('anthropic' in u for u in calls) == 1 and sum('chatgpt' in u for u in calls) == 2  # A refusal is waited out, even on refresh.
+
+
+def test_a_claude_chat_export_joins_the_picker_and_resumes_as_a_transcript(tmp_path, monkeypatch):
+    home = tmp_path/'home'; home.mkdir()
+    monkeypatch.setattr(Path, 'home', classmethod(lambda cls: home))
+    root = tmp_path/'proj'; root.mkdir()
+    store = setup_store(tmp_path/'state')
+    project = store.put('tenant-a', 'projects', {'id': 'p1', 'name': 'P', 'root': str(root), 'created_at': '2026-01-01T00:00:00Z'})
+    export = [
+        {'uuid': 'chat-1', 'name': 'Plan the trip', 'created_at': '2026-06-01T10:00:00Z', 'chat_messages': [
+            {'sender': 'human', 'text': 'Plan a trip.', 'content': [{'type': 'text', 'text': 'Plan a trip.'}], 'created_at': '2026-06-01T10:00:00Z',
+             'attachments': [{'file_name': 'notes.txt', 'extracted_content': 'Lisbon in May'}]},
+            {'sender': 'assistant', 'text': '', 'content': [{'type': 'text', 'text': 'Here is a plan.'}, {'type': 'tool_use', 'name': 'x'}], 'created_at': '2026-06-01T10:00:05Z'},
+        ]},
+        {'uuid': 'chat-empty', 'name': '', 'created_at': '2026-06-02T10:00:00Z', 'chat_messages': []},
+    ]
+    zipped = io.BytesIO()
+    with zipfile.ZipFile(zipped, 'w') as z:
+        z.writestr('data-123/conversations.json', json.dumps(export))
+    assert maintenance.save_chat_export(store, 'tenant-a', zipped.getvalue()) == 1
+    with pytest.raises(ValueError):
+        maintenance.save_chat_export(store, 'tenant-a', b'{"not": "an export"}')
+    rows = maintenance.cli_conversations(store, 'tenant-a', project)
+    assert [(r['source'], r['key'], r['name']) for r in rows] == [('claude_chat', 'chat-1', 'Plan the trip')]
+    assert maintenance.cli_conversations(store, 'tenant-b', project) == []
+    session = maintenance.resume_cli(store, 'tenant-a', project, 'claude_chat', 'chat-1')
+    assert session['native'] is None and session['imported_from'] == 'claude_chat'
+    assert [m['content'] for m in session['messages']] == ['Plan a trip.\n\n[Attached notes.txt]\nLisbon in May', 'Here is a plan.']
+    assert maintenance.resume_cli(store, 'tenant-a', project, 'claude_chat', 'chat-1')['id'] == session['id']
+    # A second part of the export adds to the first rather than replacing it.
+    part = dict(export[0], uuid='chat-2', name='Second part')
+    assert maintenance.save_chat_export(store, 'tenant-a', json.dumps(part).encode()) == 2
