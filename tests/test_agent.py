@@ -197,6 +197,23 @@ def test_a_folder_read_twice_reports_only_what_actually_moved(tmp_path):
     assert {(c['path'], c['status']) for c in changes} == {('gone.txt', 'removed'), ('new.txt', 'added')}
 
 
+def test_a_second_fingerprint_reads_only_files_that_changed(tmp_path):
+    store = setup_store(tmp_path/'state')
+    folder = tmp_path/'work'
+    folder.mkdir()
+    (folder/'keep.txt').write_text('same', encoding='utf-8')
+    (folder/'edit.txt').write_text('old', encoding='utf-8')
+    store.put('tenant-a', 'projects', {'id': 'p', 'name': 'P', 'root': str(folder), 'created_at': '2026-01-01T00:00:00Z'})
+    files = ProjectFiles(store)
+    before = fingerprint(files, 'tenant-a', 'p')
+    (folder/'edit.txt').write_text('newer', encoding='utf-8')
+    read, opened = files.read, []
+    files.read = lambda *a, **k: opened.append(a[2]) or read(*a, **k)
+    changes = changes_between(before, fingerprint(files, 'tenant-a', 'p'))
+    assert opened == ['edit.txt']
+    assert [(c['path'], c['status']) for c in changes] == [('edit.txt', 'modified')]
+
+
 def test_the_agent_is_told_it_cannot_report_back_after_its_turn():
     prompt = build_prompt([{'role': 'user', 'content': 'run the gate'}], switched=False, mode='auto')
     assert 'cannot send anything afterwards' in prompt and 'stopped when your turn ends' in prompt

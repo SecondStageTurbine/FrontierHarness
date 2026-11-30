@@ -488,24 +488,40 @@ def take_title(text):
     return found.group(1).strip().strip('"\'')[:80] or None, rest.lstrip('\n')
 
 
+_FINGERPRINTS = {}  # Folder -> {path: ((size, mtime_ns), (hash, text) or None)} from its last fingerprint.
+
+
 def fingerprint(files, tenant_id, project_id, session_id=None):
     """Every readable file's hash and text, so a turn's edits can be shown afterwards.
 
     An agent writes to the folder itself, so this before-and-after is the only record of what
     it changed. Git is not consulted, because a project folder need not be a repository.
+    A file whose size and modified time match the last fingerprint of this folder is not read again.
 
-    ponytail: reads the whole project twice per turn, bounded by the walker's file cap and the
-    reader's size limit. Switch to a git diff where the folder is a repository if it ever shows.
+    ponytail: trusts size + mtime_ns, so a same-size rewrite within one timestamp tick is missed.
+    Hash every file again if that ever shows.
     """
     entries, _ = files.walk(tenant_id, project_id, session_id)
     root = files.resolved_root(tenant_id, project_id, session_id)  # Once, not once per file.
-    captured = {}
+    seen, fresh, captured = _FINGERPRINTS.get(str(root), {}), {}, {}
     for entry in entries:
         try:
-            item = files.read(tenant_id, project_id, entry['path'], session_id, root=root)
-        except ValueError:
-            continue  # Unreadable before is unreadable after; it cannot produce a diff either way.
-        captured[entry['path']] = (item['hash'], item['content'])
+            stat = (root / entry['path']).stat()
+        except OSError:
+            continue
+        stamp = (stat.st_size, stat.st_mtime_ns)
+        if (known := seen.get(entry['path'])) and known[0] == stamp:
+            value = known[1]
+        else:
+            try:
+                item = files.read(tenant_id, project_id, entry['path'], session_id, root=root)
+                value = (item['hash'], item['content'])
+            except ValueError:
+                value = None  # Unreadable before is unreadable after; it cannot produce a diff either way.
+        fresh[entry['path']] = (stamp, value)
+        if value is not None:
+            captured[entry['path']] = value
+    _FINGERPRINTS[str(root)] = fresh
     return captured
 
 
