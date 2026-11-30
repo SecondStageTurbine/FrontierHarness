@@ -1,6 +1,7 @@
 """Keeping the agent tools current, and bringing conversations from their own histories into Frontier."""
 import asyncio
 import json
+import os
 import re
 import shutil
 import zipfile
@@ -379,6 +380,18 @@ async def codex_models():
     return slugs, default
 
 
+def claude_models(home=None):
+    """Model ids the signed-in Claude account offers, from the catalog Claude Code caches (it holds extras like Mythos)."""
+    home = Path(home or os.environ.get('CLAUDE_CONFIG_DIR') or Path.home()/'.claude')
+    try:
+        config = home/'.claude.json' if (home/'.claude.json').is_file() else home.parent/'.claude.json'
+        org = json.loads(config.read_text(encoding='utf-8'))['oauthAccount']['organizationUuid']
+        newest = max((home/'cache'/'model-catalog').glob(f'{org}-*-cc.json'), key=lambda f: f.stat().st_mtime)
+        return [m['id'] for m in json.loads(newest.read_text(encoding='utf-8'))['catalog']['config']['models']]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+
+
 def opencode_default():
     for path in (Path.home()/'.config'/'opencode'/'opencode.json', Path.home()/'.config'/'opencode'/'opencode.jsonc'):
         if path.is_file():
@@ -402,6 +415,8 @@ async def detect():
             row['installed'] = True
         except (ProviderError, AttributeError, OSError):
             return row
+        if provider == 'claude_cli':
+            row['models'] += [m for m in claude_models() if m not in row['models']]
         if provider == 'codex_cli':
             slugs, default = await codex_models()
             if slugs:
