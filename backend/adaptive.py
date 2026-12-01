@@ -58,6 +58,10 @@ FAMILY_PROFILES = [
     ('flash',      dict(cost_class='low', speed=9, coding=6, reasoning=6, planning=5, debugging=6, architecture=5, review=6)),
     ('mini',       dict(cost_class='low', speed=9, coding=6, reasoning=6, planning=5, debugging=6, architecture=5, review=6)),
     ('sonnet',     dict(reasoning=9, planning=9, architecture=9, speed=6)),
+    # Claude's top tier, above Opus, and it spends the plan's limits fastest. Slower than Opus, so an equal
+    # pick goes to Opus and Mythos is the last rung an escalation or a re-plan climbs to.
+    ('mythos',     dict(cost_class='high', coding=10, reasoning=10, planning=10, debugging=10, architecture=10, review=10,
+                        tool_use=10, repository=10, instruction_following=10, speed=4)),
     # Codex's families, as `codex debug models` describes them. Astra is the frontier tier and costs
     # the most; Sol is the coding workhorse; Luna is the fast, cheap tier. Applied after 'mini' so a Codex
     # identifier is judged by its own family. Older identifiers keep the Codex provider default.

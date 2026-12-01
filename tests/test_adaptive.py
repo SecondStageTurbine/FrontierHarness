@@ -71,6 +71,13 @@ def test_a_future_agent_announces_itself_through_its_row_not_the_router():
         ModelConfig(name='x', provider='opencode_cli', model_name='ollama/x', capabilities={'coding': 11})
 
 
+def test_mythos_is_the_top_rung_not_the_first_pick():
+    mythos = {'id': 'mythos', 'name': 'Mythos', 'provider': 'claude_cli', 'model_name': 'claude-mythos-5-2'}
+    _, chosen, ranked = pick('Design a zero-downtime migration strategy for this database.', FLEET + [mythos])
+    assert chosen['id'] == 'claude'  # Opus covers it and is faster at the same cost.
+    assert adaptive.stronger(ranked, {'claude'})['id'] == 'mythos'  # When Opus struggles, Mythos is next.
+
+
 def test_the_repository_raises_the_stakes_before_any_agent_looks():
     calm = {'file_count': 40, 'languages': ['.py'], 'flagged': []}
     flagged = {'file_count': 40, 'languages': ['.py'], 'flagged': ['security', 'data']}
