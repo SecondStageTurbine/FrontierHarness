@@ -566,7 +566,8 @@ def handoff(session, message, attempts):
     return {
         'objective': users[0]['content'] if users else '',
         'latest_request': users[-1]['content'] if users else '',
-        'attempts': [{'agent': a['name'], 'outcome': a['outcome'], 'reply_excerpt': (a.get('reply') or '')[:600]} for a in attempts],
+        'attempts': [{'agent': a['name'], 'outcome': a['outcome'], 'reply_excerpt': (a.get('reply') or '')[:600],
+                      'checks': a.get('checks')} for a in attempts],
         'files_changed_so_far': sorted({c['path'] for c in message.get('changes', [])}),
         'earlier_turns_changed': sorted({c['path'] for m in session['messages'] for c in (m.get('changes') or []) if m['id'] != message['id']}),
         'next_action': 'Continue the task from the current state of the project folder; do not redo work that is already there.',
@@ -579,7 +580,17 @@ def render_handoff(data):
         lines.append(f'- {attempt["agent"]}: {attempt["outcome"]}')
         if attempt['reply_excerpt']:
             lines.append(f'  It said: {attempt["reply_excerpt"]}')
+        if attempt.get('checks'):
+            lines.append(f'  Then `{attempt["checks"]["command"]}` failed. The end of its output:\n{attempt["checks"]["output"][-1500:]}')
     if data['files_changed_so_far']:
         lines.append('Files already changed in this turn: ' + ', '.join(data['files_changed_so_far']))
+    if data.get('plan'):
+        lines.append(f'A stronger agent read the project and the failure and wrote this plan. Follow it:\n{data["plan"]}')
     lines.append(data['next_action'])
     return '\n'.join(lines)
+
+
+REPLAN_ASK = ('You are not doing this task; a cheaper agent is, and it just struggled. Do not change any file. Read the '
+              'project as it is now, work out why the attempt above went wrong, and reply with only a short numbered plan '
+              'the same agent can follow to finish the task correctly: which files to change, what to change in each, '
+              'and how to check it worked. Name the mistake to avoid.')

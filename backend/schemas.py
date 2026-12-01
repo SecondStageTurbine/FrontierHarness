@@ -152,6 +152,7 @@ class ProjectSettings(StrictModel):
     agent_browser_token: str | None = Field(default=None, max_length=200)  # The Playwright extension's token; stored encrypted.
     sandbox: SandboxSettings | None = None
     team_adversary: bool = False
+    check_adaptive: bool = False  # Adaptive runs the project's tests on each editing attempt; a newly failing suite re-plans or escalates.
     verified_delivery: bool = False  # Team work is reviewed by agent-stack and committed only on its GO.
     gate_approver: bool = False  # The independent gate's counting GO is the only success exit; the lead's done alone never commits.
     team_max_rounds: int = Field(default=8, ge=1, le=50)  # Cost guard on the team's review→fix→re-review loop.

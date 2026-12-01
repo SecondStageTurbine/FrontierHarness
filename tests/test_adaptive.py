@@ -282,6 +282,71 @@ async def test_an_agent_that_says_it_cannot_and_changed_nothing_is_escalated(tmp
     reply = session['messages'][-1]
     assert reply['model_id'] == 'codex' and reply['routing']['escalations'] == 1
     assert 'could not complete' in reply['routing']['attempts'][0]['outcome']
+    # Saying it cannot is friction, so the stronger agent re-planned before taking over.
+    assert [(c['model_id'], c['mode']) for c in agent.calls] == [('qwen', 'edit'), ('codex', 'read'), ('qwen', 'edit'), ('codex', 'edit')]
+
+
+def checked(store, project, folder, passed_before):
+    """A project whose tests compile app.py, with Adaptive checking on and the last check's result recorded."""
+    (folder/'pytest.ini').write_text('[pytest]\n', encoding='utf-8')
+    (folder/'test_app.py').write_text("def test_app_compiles():\n    compile(open('app.py').read(), 'app.py', 'exec')\n", encoding='utf-8')
+    store.put('tenant-a', 'projects', {**project, 'check_adaptive': True, 'checks_passed': passed_before})
+
+
+@pytest.mark.asyncio
+async def test_a_change_that_breaks_the_tests_is_replanned_by_a_stronger_agent_and_retried_cheaply(tmp_path):
+    async def respond(config, prompt, mode, root):
+        if config['id'] == 'codex':
+            assert mode == 'read'  # The planner never edits.
+            assert 'python -m pytest -q' in prompt and 'SyntaxError' in prompt
+            return AgentResult('1. Close the parenthesis in app.py.', 5, 5)
+        fixed = 'Close the parenthesis' in prompt
+        (Path(root)/'app.py').write_text('print(2)\n' if fixed else 'print(2\n', encoding='utf-8')
+        return AgentResult('Changed.', 5, 5)
+    store, runner, agent, project, session, folder = make(tmp_path, respond)
+    checked(store, project, folder, True)
+    session = await turn(runner, store, 'tenant-a', project, session, 'Change the printed number to 2.', ADAPTIVE, 'edit')
+    reply = session['messages'][-1]
+    assert [(c['model_id'], c['mode']) for c in agent.calls] == [('qwen', 'edit'), ('codex', 'read'), ('qwen', 'edit')]
+    assert reply['status'] == 'complete' and reply['model_id'] == 'qwen'
+    routing = reply['routing']
+    assert routing['escalations'] == 0 and routing['replans'] == 1 and routing['plans'][0]['by'] == 'Codex'
+    assert [c['passed'] for c in routing['checks']] == [False, True]
+    assert 'tests failed' in routing['attempts'][0]['outcome'] and routing['attempts'][1]['outcome'] == 'completed'
+    assert (folder/'app.py').read_text(encoding='utf-8') == 'print(2)\n'
+    assert store.get('tenant-a', 'projects', project['id'])['checks_passed'] is True
+
+
+@pytest.mark.asyncio
+async def test_a_cheap_agent_that_fails_again_after_the_plan_hands_the_turn_up(tmp_path):
+    async def respond(config, prompt, mode, root):
+        if config['id'] == 'qwen':
+            (Path(root)/'app.py').write_text('print(2\n', encoding='utf-8')
+            return AgentResult('Changed.', 5, 5)
+        if mode == 'read':
+            return AgentResult('1. Close the parenthesis.', 5, 5)
+        (Path(root)/'app.py').write_text('print(2)\n', encoding='utf-8')
+        return AgentResult('Fixed.', 5, 5)
+    store, runner, agent, project, session, folder = make(tmp_path, respond)
+    checked(store, project, folder, True)
+    session = await turn(runner, store, 'tenant-a', project, session, 'Change the printed number to 2.', ADAPTIVE, 'edit')
+    reply = session['messages'][-1]
+    assert [(c['model_id'], c['mode']) for c in agent.calls] == [('qwen', 'edit'), ('codex', 'read'), ('qwen', 'edit'), ('codex', 'edit')]
+    assert reply['model_id'] == 'codex' and reply['routing']['escalations'] == 1 and reply['routing']['replans'] == 1
+    assert 'python -m pytest -q' in agent.calls[-1]['prompt']  # The agent taking over sees the failing output.
+
+
+@pytest.mark.asyncio
+async def test_a_suite_that_was_already_failing_is_not_blamed_on_the_agent(tmp_path):
+    async def respond(config, prompt, mode, root):
+        (Path(root)/'app.py').write_text('print(2\n', encoding='utf-8')
+        return AgentResult('Changed.', 5, 5)
+    store, runner, agent, project, session, folder = make(tmp_path, respond)
+    checked(store, project, folder, False)
+    session = await turn(runner, store, 'tenant-a', project, session, 'Change the printed number to 2.', ADAPTIVE, 'edit')
+    reply = session['messages'][-1]
+    assert [c['model_id'] for c in agent.calls] == ['qwen'] and reply['status'] == 'complete'
+    assert reply['routing']['checks'] == [{'command': 'python -m pytest -q', 'passed': False}]
 
 
 @pytest.mark.asyncio

@@ -1145,7 +1145,7 @@ class AgentRunner:
         if mode != 'read' and (spent := time.monotonic() - prepared) > SLOW_PREPARE_SECONDS:
             logging.getLogger('frontier.agent').warning('Recording %s files before a turn took %.0f seconds in %s.', len(before), spent, root)
         status, error, result = 'complete', None, None
-        attempts, tried, handoff_text, ranked = [], set(), None, []
+        attempts, tried, handoff_text, ranked, replanned = [], set(), None, [], set()
         started, composition = now(), {}  # For the turn ledger: what the last prompt sent was made of.
         try:
             if adaptive_turn:
@@ -1251,16 +1251,39 @@ class AgentRunner:
                     break
                 changed = changes_between(before, await asyncio.to_thread(fingerprint, self.files, tenant_id, project_id, session_id)) if mode != 'read' else []
                 reason = adaptive.struggled(result.text if result else '', error, mode, changed)
+                checks = None
+                if not reason and changed and project.get('check_adaptive'):
+                    checks = await self.check(tenant_id, project_id, session_id, root, message['routing'], project.get('checks_passed'))
+                    self.save_turn(tenant_id, session_id, message_id, routing=message['routing'])
+                    if checks and checks['blame']:
+                        reason = f'the project’s tests failed after its change ({checks["command"]})'
                 following = adaptive.stronger(ranked, tried) if reason else None
                 attempts.append({'id': config['id'], 'name': config['name'], 'outcome': reason or 'completed',
-                                 'reply': result.text if result else ''})
+                                 'reply': result.text if result else '', 'checks': checks if reason else None})
                 if not reason or following is None:
                     break
+                message['changes'] = changed
+                if mode != 'read' and not error and config['id'] not in replanned:
+                    # Friction, not a crash: the stronger agent re-plans read only and this cheaper one carries the plan
+                    # out, rather than the dearer one taking over the doing. A second struggle escalates as before.
+                    replanned.add(config['id'])
+                    planner = self.store.get(tenant_id, 'models', following['id'])
+                    self.say(tenant_id, session_id, f'— {config["name"]} struggled: {reason}. {planner["name"]} is re-planning.')
+                    plan = await self.replan(tenant_id, planner, session, message, attempts, root, extras,
+                                             rules=rules, memory=memory, environment=environment, board=board_text)
+                    if plan:
+                        rounds += 1  # The retry is not an escalation.
+                        message['routing'].update(attempts=attempts, replans=message['routing'].get('replans', 0) + 1,
+                                                  plans=[*message['routing'].get('plans', []), {'by': planner['name'], 'for': config['name'], 'plan': plan}])
+                        self.save_turn(tenant_id, session_id, message_id, routing=message['routing'], changes=changed)
+                        handoff_text = adaptive.render_handoff({**adaptive.handoff(session, message, attempts), 'plan': plan})
+                        session, message = self.bind(tenant_id, session_id, message_id, config,
+                                                     f'{planner["name"]} re-planned; {config["name"]} tries again with the plan.')
+                        continue
                 # Escalate: a stronger agent continues this same turn, told what happened so far, at its own default effort.
                 effort = None
                 message['routing'].pop('effort', None)
                 message['routing'].update(attempts=attempts, escalations=message['routing'].get('escalations', 0) + 1)
-                message['changes'] = changed
                 self.save_turn(tenant_id, session_id, message_id, routing=message['routing'], changes=changed)
                 handoff_text = adaptive.render_handoff(adaptive.handoff(session, message, attempts))
                 config = self.store.get(tenant_id, 'models', following['id'])
@@ -1305,6 +1328,37 @@ class AgentRunner:
             if agent_browser:
                 await asyncio.to_thread(close_agent_browser, session_id)
 
+    async def check(self, tenant_id, project_id, session_id, root, routing, baseline):
+        """The project's own tests on an Adaptive attempt's change, run as a check the user could run. The attempt is
+        blamed only when the project's last check, before this turn, passed: a suite already failing escalates nothing.
+        ponytail: the baseline is the last recorded run, not a fresh one, so the first checked turn in a project and an
+        edit made outside Frontier since can blame wrongly or not at all; a pre-turn run if that bites."""
+        command = teamwork.project_tests(root)
+        if not command:
+            return None
+        self.say(tenant_id, session_id, f'— Checking the change with the project’s tests: {command}.')
+        record = await self.files.run_command(tenant_id, project_id, session_id, command)
+        passed = record['status'] == 'completed'
+        project = self.store.get(tenant_id, 'projects', project_id)
+        project['checks_passed'] = passed
+        self.store.put(tenant_id, 'projects', project)
+        routing['checks'] = [*routing.get('checks', []), {'command': command, 'passed': passed}]
+        return {'command': command, 'passed': passed, 'blame': not passed and baseline is True,
+                'output': (record.get('output') or '')[-4000:]}
+
+    async def replan(self, tenant_id, planner, session, message, attempts, root, extras, **context):
+        """A stronger agent's plan, written read only, for the agent that struggled to carry out. None if it could not."""
+        visible, summary = conversation(session)
+        ask = adaptive.render_handoff({**adaptive.handoff(session, message, attempts), 'next_action': adaptive.REPLAN_ASK})
+        prompt = build_prompt(visible, True, ask, 'read', summary, **context)
+        quiet = {k: v for k, v in extras.items() if k not in ('steer', 'resume', 'slash', 'effort')}
+        try:
+            result = await self.broker.invoke_agent(tenant_id, planner, prompt, 'read', root, quiet)
+        except ProviderError as exc:
+            self.store.event(tenant_id, session['id'], 'turn.agent', f'{planner["name"]} could not re-plan ({exc}); escalating instead.', message_id=message['id'])
+            return None
+        return (result.text or '').strip()[:6000] or None
+
     async def checkpoint(self, root, label):
         try:
             return await gitops.checkpoint(root, label)
@@ -1332,7 +1386,7 @@ class AgentRunner:
                        output_tokens=result.output_tokens if result else None,
                        cost=self.cost(tenant_id, (result.served_by if result else None) or message.get('model_id'), result))
         if attempts and message.get('routing'):
-            message['routing']['attempts'] = [{k: v for k, v in a.items() if k != 'reply'} for a in attempts]
+            message['routing']['attempts'] = [{k: v for k, v in a.items() if k not in ('reply', 'checks')} for a in attempts]
         if result and result.blocked:
             message['sandbox_blocked'] = result.blocked[:30]
         if session.get('native') and status == 'complete':
