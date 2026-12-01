@@ -25,7 +25,7 @@ from . import benchmark, localhealth
 ADAPTIVE = 'adaptive'
 CAPABILITIES = ('coding', 'reasoning', 'planning', 'debugging', 'architecture', 'review',
                 'tool_use', 'repository', 'instruction_following', 'speed')
-COST_RANK = {'free': 0, 'low': 1, 'medium': 2, 'high': 3}
+COST_RANK = {'free': 0, 'low': 1, 'medium': 2, 'high': 3, 'premium': 4}
 # A candidate may fall short of a requirement by this much and still count as sufficient;
 # profiles are estimates, and a point of slack keeps a cheap agent from losing to noise.
 TOLERANCE = 1
@@ -58,9 +58,12 @@ FAMILY_PROFILES = [
     ('flash',      dict(cost_class='low', speed=9, coding=6, reasoning=6, planning=5, debugging=6, architecture=5, review=6)),
     ('mini',       dict(cost_class='low', speed=9, coding=6, reasoning=6, planning=5, debugging=6, architecture=5, review=6)),
     ('sonnet',     dict(reasoning=9, planning=9, architecture=9, speed=6)),
-    # Claude's top tier, above Opus, and it spends the plan's limits fastest. Slower than Opus, so an equal
-    # pick goes to Opus and Mythos is the last rung an escalation or a re-plan climbs to.
-    ('mythos',     dict(cost_class='high', coding=10, reasoning=10, planning=10, debugging=10, architecture=10, review=10,
+    # Claude's top tier. Fable and Mythos are the same model tier at the same price, twice Opus's, so they spend a
+    # plan's limits fastest: Opus takes what it can, and they are the rung an escalation or a re-plan climbs to.
+    # Mythos has a rate limit of its own, so when Fable is spent it still takes the turn.
+    ('fable',      dict(cost_class='premium', coding=10, reasoning=10, planning=10, debugging=10, architecture=10, review=10,
+                        tool_use=10, repository=10, instruction_following=10, speed=4)),
+    ('mythos',     dict(cost_class='premium', coding=10, reasoning=10, planning=10, debugging=10, architecture=10, review=10,
                         tool_use=10, repository=10, instruction_following=10, speed=4)),
     # Codex's families, as `codex debug models` describes them. Astra is the frontier tier and costs
     # the most; Sol is the coding workhorse; Luna is the fast, cheap tier. Applied after 'mini' so a Codex

@@ -30,7 +30,7 @@ class ModelConfig(StrictModel):
     # default profile for its provider and model family. This is the capability registry: a new
     # agent is a row plus, at most, these numbers, and the router never names a provider.
     capabilities: dict[str, int] | None = None
-    cost_class: Literal['free', 'low', 'medium', 'high'] | None = None
+    cost_class: Literal['free', 'low', 'medium', 'high', 'premium'] | None = None
     enabled: bool = True
 
     @model_validator(mode='after')

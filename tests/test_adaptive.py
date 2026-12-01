@@ -71,11 +71,15 @@ def test_a_future_agent_announces_itself_through_its_row_not_the_router():
         ModelConfig(name='x', provider='opencode_cli', model_name='ollama/x', capabilities={'coding': 11})
 
 
-def test_mythos_is_the_top_rung_not_the_first_pick():
+def test_fable_and_mythos_are_one_premium_top_rung_above_opus():
+    fable = {'id': 'fable', 'name': 'Fable', 'provider': 'claude_cli', 'model_name': 'fable'}
     mythos = {'id': 'mythos', 'name': 'Mythos', 'provider': 'claude_cli', 'model_name': 'claude-mythos-5-2'}
-    _, chosen, ranked = pick('Design a zero-downtime migration strategy for this database.', FLEET + [mythos])
-    assert chosen['id'] == 'claude'  # Opus covers it and is faster at the same cost.
-    assert adaptive.stronger(ranked, {'claude'})['id'] == 'mythos'  # When Opus struggles, Mythos is next.
+    drop = lambda p: {k: v for k, v in p.items() if k not in ('id', 'name')}  # noqa: E731
+    assert drop(adaptive.profile(fable)) == drop(adaptive.profile(mythos))  # The same tier: nothing to choose between them.
+    assert adaptive.profile(mythos)['cost_class'] == 'premium'
+    _, chosen, ranked = pick('Design a zero-downtime migration strategy for this database.', FLEET + [fable, mythos])
+    assert chosen['id'] == 'claude'  # Opus covers it at half the price.
+    assert adaptive.stronger(ranked, {'claude'})['id'] in {'fable', 'mythos'}  # When Opus struggles, the top tier is next.
 
 
 def test_the_repository_raises_the_stakes_before_any_agent_looks():
