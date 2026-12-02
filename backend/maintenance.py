@@ -1,5 +1,6 @@
 """Keeping the agent tools current, and bringing conversations from their own histories into Frontier."""
 import asyncio
+import hashlib
 import json
 import os
 import re
@@ -384,9 +385,15 @@ def claude_models(home=None):
     """Model ids the signed-in Claude account offers, from the catalog Claude Code caches (it holds extras like Mythos)."""
     home = Path(home or os.environ.get('CLAUDE_CONFIG_DIR') or Path.home()/'.claude')
     try:
-        config = home/'.claude.json' if (home/'.claude.json').is_file() else home.parent/'.claude.json'
-        org = json.loads(config.read_text(encoding='utf-8'))['oauthAccount']['organizationUuid']
-        newest = max((home/'cache'/'model-catalog').glob(f'{org}-*-cc.json'), key=lambda f: f.stat().st_mtime)
+        # A token Frontier passes on (FRONTIER_PASS_ENV) signs the agents in instead, possibly to another
+        # org; Claude Code caches that login's catalog under the token's hash, not the org.
+        token = child_env().get('CLAUDE_CODE_OAUTH_TOKEN')
+        if token:
+            pattern = f'tok-{hashlib.sha256(token.encode()).hexdigest()[:12]}-cc.json'
+        else:
+            config = home/'.claude.json' if (home/'.claude.json').is_file() else home.parent/'.claude.json'
+            pattern = json.loads(config.read_text(encoding='utf-8'))['oauthAccount']['organizationUuid'] + '-*-cc.json'
+        newest = max((home/'cache'/'model-catalog').glob(pattern), key=lambda f: f.stat().st_mtime)
         return [m['id'] for m in json.loads(newest.read_text(encoding='utf-8'))['catalog']['config']['models']]
     except (OSError, ValueError, KeyError, TypeError):
         return []
