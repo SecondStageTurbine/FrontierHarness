@@ -1111,6 +1111,8 @@ class AgentRunner:
             agent_browser, project = False, {**project, 'agent_browser_engine': 'playwright'}
             self.store.event(tenant_id, session_id, 'turn.agent', 'agent-browser could not start, so this turn uses Playwright.', message_id=message_id)
         extras = self.extras(tenant_id, token, mode, project, session_id)
+        if session.get('team_parent'):
+            extras['worker'] = True  # Held to WORKER_FLOOR: no pushing, publishing or messaging out.
         extras['live'] = self.watch(tenant_id, session_id, message.get('model_name'))
         # Every project gets at least 90 minutes; a project may ask for more, never less.
         extras['timeout'] = max(MIN_TURN_MINUTES, int(project.get('turn_minutes') or 0)) * 60

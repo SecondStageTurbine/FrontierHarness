@@ -155,6 +155,33 @@ def test_a_team_workers_permission_request_is_allowed_without_asking(tmp_path, m
     assert not any(e['type'] == 'approval.requested' for e in events)
 
 
+def test_a_team_worker_may_never_push_publish_or_message_out_even_under_full_auto(tmp_path):
+    from backend.broker import WORKER_FLOOR, agent_argv
+    approval = {'approval': {'token': 't'}}
+    def lists(argv, flag):
+        return argv[argv.index(flag)+1:next((i for i in range(argv.index(flag)+1, len(argv)) if argv[i].startswith('--')), len(argv))] if flag in argv else []
+    for mode in ('edit', 'auto'):
+        worker = agent_argv('claude_cli', ['claude'], 'sonnet', mode, tmp_path, tmp_path/'f', {**approval, 'worker': True})
+        assert set(WORKER_FLOOR) <= set(lists(worker, '--disallowedTools')) and 'Bash(git push:*)' in WORKER_FLOOR
+        assert 'mcp__frontier__message_session' not in lists(worker, '--allowedTools')
+        lead = agent_argv('claude_cli', ['claude'], 'sonnet', mode, tmp_path, tmp_path/'f', approval)
+        assert 'Bash(git push:*)' not in lists(lead, '--disallowedTools') and 'mcp__frontier__message_session' in lists(lead, '--allowedTools')
+    # The turn of a session with a team parent is the one marked as a worker.
+    agent = ScriptedAgent()
+    store = setup_store(tmp_path/'state')
+    folder = tmp_path/'work'; folder.mkdir()
+    runner = AgentRunner(store, agent)
+    project, lead_session = open_project(store, runner, 'tenant-a', folder)
+    store.put('tenant-a', 'sessions', {'id': 'worker-1', 'project_id': project['id'], 'name': 'Task · Claude', 'messages': [], 'commands': [],
+                                       'team_parent': lead_session['id'], 'created_at': '2026-01-01T00:00:00Z', 'updated_at': '2026-01-01T00:00:00Z'})
+    async def scenario():
+        for sid in ('worker-1', lead_session['id']):
+            runner.send('tenant-a', project['id'], sid, 'Do the task.', 'claude_cli', 'auto')
+            await asyncio.gather(runner.turns[('tenant-a', sid)], return_exceptions=True)
+    asyncio.run(scenario())
+    assert agent.calls[0]['extras'].get('worker') is True and not agent.calls[1]['extras'].get('worker')
+
+
 def test_a_read_only_turn_carries_frontiers_tools_but_never_the_permission_prompt(tmp_path, monkeypatch):
     # Questions and the task board work in every posture; only Edit files routes permission prompts to a card.
     from backend.broker import agent_argv

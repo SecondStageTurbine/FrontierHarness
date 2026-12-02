@@ -303,6 +303,12 @@ def codex_write_mode(extras):
     writes to the project just as workspace-write does, Codex runs without its own."""
     return 'danger-full-access' if (extras or {}).get('outer_sandbox') else 'workspace-write'
 
+# What a team worker may never do, under any posture, Full auto included. A worker runs unattended and its
+# changes are folded back into the lead's folder, so nothing it does needs to leave the machine or outlive the
+# task; these would, and one prompt injection in a worker's turn would otherwise run them unasked.
+# ponytail: Claude only (its deny rules also catch these inside `a && b`); Codex and OpenCode have no deny list.
+WORKER_FLOOR = ['Bash(git push:*)', 'Bash(gh pr create:*)', 'Bash(gh pr merge:*)', 'Bash(gh release:*)', 'Bash(gh repo delete:*)',
+                'Bash(npm publish:*)', 'Bash(cargo publish:*)', 'Bash(twine upload:*)', 'mcp__frontier__slack_reply', 'mcp__frontier__message_session']
 FRONTIER_TOOLS = ('ask_user', 'board_list', 'board_add', 'board_update', 'slack_reply', 'list_sessions', 'read_session', 'message_session')  # Served by permission_tool beside `approve`.
 CODEX_BROWSER_PLUGINS = ('browser@openai-bundled', 'chrome@openai-bundled', 'computer-use@openai-bundled', 'unified-computer-use@openai-bundled')
 
@@ -352,6 +358,8 @@ def agent_argv(provider, launch, model_name, mode, root, final_path, extras=None
             # Claude's own question tool needs the permission prompt, which only Edit files routes to
             # Frontier; elsewhere it would be refused, so Claude asks through Frontier's ask_user instead.
             disallowed.append('AskUserQuestion')
+        if extras.get('worker'):
+            disallowed += WORKER_FLOOR
         if extras.get('protect_env'):
             # The project keeps its secrets: Claude may not open .env files under any posture.
             disallowed += ['Read(./.env)', 'Read(./.env.*)', 'Read(**/.env)', 'Read(**/.env.*)']
@@ -369,7 +377,7 @@ def agent_argv(provider, launch, model_name, mode, root, final_path, extras=None
         # a card per step, so its tools are allowed outright under every posture. So are Frontier's own
         # question and task-board tools, which touch nothing in the project.
         allowed = (['mcp__frontier-browser'] if any(s['name'] == 'frontier-browser' for s in servers) else []) + \
-                  ([f'mcp__frontier__{name}' for name in FRONTIER_TOOLS] if extras.get('approval') else [])
+                  ([f'mcp__frontier__{name}' for name in FRONTIER_TOOLS if not (extras.get('worker') and f'mcp__frontier__{name}' in WORKER_FLOOR)] if extras.get('approval') else [])
         if allowed:
             argv += ['--allowedTools', *allowed]
         if extras.get('mcp_config'):
