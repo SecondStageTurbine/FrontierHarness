@@ -356,3 +356,38 @@ test('a screenshot alone can be sent, without typing a message',async({page})=>{
  await expect(page.locator('.user-message')).toContainText('Look at the attached image.');
  await expect(page.locator('.agent-turn')).toContainText('Done.',{timeout:15000});
 });
+
+test('Always allow on a permission card lets the same command run unasked, until it is removed in Project settings',async({page})=>{
+ const request=page.request;
+ const owner={username:'desktop-tester',password:'desktop-test-password-2026'};
+ await request.post('/api/auth/setup',{data:owner});
+ expect((await request.post('/api/auth/login',{data:owner})).ok()).toBeTruthy();
+ const t=(await (await request.get('/api/tenants')).json())[0]?.id??(await (await request.post('/api/tenants',{data:{name:'Rules workspace'}})).json()).id;
+ await request.post(`/api/t/${t}/models`,{data:{name:'Claude',provider:'claude_cli',model_name:'sonnet'}});
+ await request.post(`/api/t/${t}/projects`,{data:{name:'Rules project'}});
+ await page.goto('/');
+ const row=page.locator('.project-row',{hasText:'Rules project'});
+ await row.locator('.project-main').click();
+ await page.locator('.new-session-button').click();
+ await page.getByLabel('Agent',{exact:true}).selectOption({label:'Claude'});
+ await page.getByLabel('What the agent may do',{exact:true}).selectOption('edit');
+ const box=page.getByLabel('Ask Frontier',{exact:true}),send=page.getByRole('button',{name:'Send',exact:true});
+ await box.fill('Please run my tests.');await send.click();
+ const card=page.locator('.approval-card');
+ await card.getByRole('button',{name:'Always allow npm test'}).click();
+ await expect(page.locator('.agent-turn').last()).toContainText('Tests: allow.',{timeout:15000});
+ // The second time no card appears: the project rule answers it.
+ await box.fill('Run my tests again.');await send.click();
+ await expect(page.locator('.agent-turn').last()).toContainText('Tests: allow.',{timeout:15000});
+ await expect(card).toHaveCount(0);
+ // Removing the rule in Project settings brings the card back.
+ await row.locator('.project-main').click({button:'right'});
+ await page.getByRole('menuitem',{name:'Project settings…'}).click();
+ await page.getByRole('button',{name:'Stop allowing npm test'}).click();
+ await expect(page.locator('.toast')).toContainText('npm test asks again');
+ await page.keyboard.press('Escape');
+ await box.fill('Run my tests once more.');await send.click();
+ await expect(card.getByRole('button',{name:'Allow',exact:true})).toBeVisible({timeout:15000});
+ await card.getByRole('button',{name:'Deny',exact:true}).click();
+ await expect(page.locator('.agent-turn').last()).toContainText('Tests: deny.',{timeout:15000});
+});

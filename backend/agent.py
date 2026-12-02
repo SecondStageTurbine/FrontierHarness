@@ -27,6 +27,7 @@ from pathlib import Path
 
 from . import adaptive, benchmark, board, gitops, localhealth, push, sandbox, slash
 from . import team as teamwork
+from . import rules
 from .adaptive import ADAPTIVE, MAX_ESCALATIONS
 from .broker import CLI_TOOLS, ProviderError, Steer, cooling
 from .projects import ProjectFiles, shared_chat_files
@@ -706,6 +707,17 @@ class AgentRunner:
             self.store.event(tenant_id, session_id, 'approval.decided', f'{tool_name} was allowed without asking (team workers run unattended).',
                              message_id=message_id, approval_id=approval['id'])
             return approval['id']
+        if kind == 'permission':
+            project = self.store.get(tenant_id, 'projects', project_id)
+            standing = rules.matches(project.get('approval_rules'), tool_name, tool_input)
+            if standing:
+                approval.update(decision='allow', message=f'Allowed by the project rule "{rules.label(standing)}".', decided_at=now())
+                approval['event'].set()
+                self.store.event(tenant_id, session_id, 'approval.decided', f'{tool_name} was allowed by the project rule "{rules.label(standing)}".',
+                                 message_id=message_id, approval_id=approval['id'])
+                return approval['id']
+            offered = rules.offer(tool_name, tool_input)
+            approval['rule'] = rules.label(offered) if offered else None
         text = f'The agent asks: {str(tool_input.get("question") or "")[:200]}' if kind == 'question' else f'{tool_name} needs your permission.'
         self.store.event(tenant_id, session_id, 'approval.requested', text, message_id=message_id, approval_id=approval['id'])
         message = next((m for m in session['messages'] if m['id'] == message_id), {})
@@ -723,7 +735,7 @@ class AgentRunner:
                 pass
         return {'decision': approval['decision'], 'message': approval['message']}
 
-    def decide(self, tenant_id, session_id, approval_id, allow, message=None):
+    def decide(self, tenant_id, session_id, approval_id, allow, message=None, always=False):
         approval = self.approvals.get(approval_id)
         if not approval or approval['tenant_id'] != tenant_id or approval['session_id'] != session_id:
             raise TenantIsolationViolationException('This request is unavailable in the current workspace.')
@@ -731,6 +743,15 @@ class AgentRunner:
             raise ValueError('This request was already answered.')
         approval.update(decision='allow' if allow else 'deny', message=message, decided_at=now())
         approval['event'].set()
+        rule = rules.offer(approval['tool_name'], approval['input']) if allow and always and approval.get('kind') == 'permission' else None
+        if rule:
+            # "Always allow": the same kind of request in this project goes through unasked from now on.
+            session = self.store.get(tenant_id, 'sessions', session_id)
+            project = self.store.get(tenant_id, 'projects', session['project_id'])
+            project['approval_rules'] = [r for r in project.get('approval_rules') or [] if r != rule] + [rule]
+            self.store.put(tenant_id, 'projects', project)
+            self.store.event(tenant_id, session_id, 'approval.rule', f'From now on "{rules.label(rule)}" runs without asking in this project.',
+                             message_id=approval['message_id'], approval_id=approval_id)
         self.store.event(tenant_id, session_id, 'approval.decided', f'{approval["tool_name"]} {"allowed" if allow else "denied"}.',
                          message_id=approval['message_id'], approval_id=approval_id)
 

@@ -135,6 +135,10 @@ class SandboxSettings(StrictModel):
     network: Literal['open', 'agent', 'allowlist'] = 'open'
     allow: list[str] = Field(default_factory=list, max_length=100)
 
+class ApprovalRule(StrictModel):
+    tool: str = Field(min_length=1, max_length=200)
+    prefix: str | None = Field(default=None, max_length=500)
+
 class ProjectSettings(StrictModel):
     default_mode: Mode | None = None
     default_model_id: str | None = Field(default=None, max_length=80)
@@ -155,7 +159,8 @@ class ProjectSettings(StrictModel):
     check_adaptive: bool = False  # Adaptive runs the project's tests on each editing attempt; a newly failing suite re-plans or escalates.
     verified_delivery: bool = False  # Team work is reviewed by agent-stack and committed only on its GO.
     gate_approver: bool = False  # The independent gate's counting GO is the only success exit; the lead's done alone never commits.
-    team_max_rounds: int = Field(default=8, ge=1, le=50)  # Cost guard on the team's review→fix→re-review loop.
+    team_max_rounds: int = Field(default=8, ge=1, le=50)
+    approval_rules: list[ApprovalRule] = Field(default_factory=list, max_length=200)  # Saved by Always allow; removed here.  # Cost guard on the team's review→fix→re-review loop.
     nc_channel: str | None = Field(default=None, max_length=40)  # Slack channel ID a gate_approver team's commit is handed to NC in.
     pinned: bool = False  # Kept at the top of the sidebar and the Projects dashboard.
 
@@ -242,6 +247,7 @@ class McpServerInput(StrictModel):
 
 class ApprovalDecision(StrictModel):
     allow: bool
+    always: bool = False  # Also save a project rule, so the same kind of request goes through unasked.
     message: str | None = Field(default=None, max_length=4000)  # A reason for a no, or the answer to a question.
 
 class ApprovalRequest(BaseModel):

@@ -18,6 +18,18 @@ class AskingAgent(ScriptedAgent):
     async def invoke_agent(self, tenant_id, config, prompt, mode, root, extras=None):
         if 'link me' in prompt.split('USER:')[-1].lower():
             return AgentResult('Read [the docs](https://example.com/docs) or [this section](#top).', 1, 1)
+        if 'run my tests' in prompt.split('USER:')[-1].lower() and (extras or {}).get('approval'):
+            # A permission card for one shell command, as Claude raises under Edit files.
+            approval = extras['approval']
+            headers = {'X-Frontier-Turn': approval['token']}
+            async with httpx.AsyncClient(base_url=approval['url'], timeout=40) as client:
+                created = (await client.post('/internal/approvals', headers=headers, json={'tool_name': 'Bash', 'input': {'command': 'npm test'}})).json()
+                for _ in range(120):
+                    state = (await client.get(f'/internal/approvals/{created["id"]}?wait=1', headers=headers)).json()
+                    if state.get('decision'):
+                        return AgentResult(f'Tests: {state["decision"]}.', 1, 1)
+                    await asyncio.sleep(0.2)
+            return AgentResult('Nobody answered.', 1, 1)
         if 'ask me' not in prompt.split('USER:')[-1].lower() or not (extras or {}).get('approval'):
             return await super().invoke_agent(tenant_id, config, prompt, mode, root, extras)
         approval = extras['approval']

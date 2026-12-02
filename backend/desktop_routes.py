@@ -483,7 +483,7 @@ def install_desktop_routes(app,store,runner,user,scoped,create_session):
     def approval_decide(tenant_id:str,project_id:str,session_id:str,approval_id:str,payload:ApprovalDecision,request:Request):
         scoped(request,tenant_id)
         get_session(tenant_id,project_id,session_id)
-        runner.decide(tenant_id,session_id,approval_id,payload.allow,payload.message)
+        runner.decide(tenant_id,session_id,approval_id,payload.allow,payload.message,payload.always)
         return {'ok':True}
 
     # ── MCP servers the workspace hands to every agent that can take them ──
