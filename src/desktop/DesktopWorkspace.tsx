@@ -203,7 +203,9 @@ export default function DesktopWorkspace(){
  async function resumeTurn(id:string){if(!project||!session)return;setError('');try{await api.post<Session>(path(`/projects/${project.id}/sessions/${session.id}/messages/${id}/resume`),{});follow.current=true;await refresh()}catch(e){setError((e as Error).message)}}
  async function continueTeam(){if(!project||!session)return;setError('');try{await api.post<Session>(path(`/projects/${project.id}/sessions/${session.id}/team/continue`),{});follow.current=true;await refresh()}catch(e){setError((e as Error).message)}}
  async function send(opts:{queue?:boolean;steer?:boolean}={}){
-  if(!project||!input.trim()||sending)return;
+  // An attachment alone is a message: the screenshot says what the text would have.
+  const content=input.trim()||(attachments.length?(attachments.every(a=>a.kind==='image')?`Look at the attached image${attachments.length>1?'s':''}.`:`See the attached file${attachments.length>1?'s':''}.`):'');
+  if(!project||!content||sending)return;
   if(input.trim()==='/resume'){setInput('');setResumeOpen(true);return}
   if(busy&&!opts.queue&&!opts.steer)return;
   follow.current=true;  // Whatever was being read, sending brings the conversation's end back into view.
@@ -211,9 +213,9 @@ export default function DesktopWorkspace(){
   setSending(true);setError('');
   try{
    let current=session;
-   if(!current||newSession)current=await api.post<Session>(path(`/projects/${project.id}/sessions`),{name:'New session',worktree:inBranch&&!!repo.data?.repo,branch:inBranch?input.trim().split('\n')[0].slice(0,60):null});
+   if(!current||newSession)current=await api.post<Session>(path(`/projects/${project.id}/sessions`),{name:'New session',worktree:inBranch&&!!repo.data?.repo,branch:inBranch?content.split('\n')[0].slice(0,60):null});
     // The backend writes each attachment into the project and names where it landed in the prompt.
-    await api.post<Session>(path(`/projects/${project.id}/sessions/${current.id}/instructions`),{content:input,model_id:activeModelId,mode,attachment_ids:attachments.map(a=>a.id),queue:!!opts.queue&&busy,steer:!!opts.steer&&busy,team:teamMode&&activeModelId!==ADAPTIVE,context:chips});
+    await api.post<Session>(path(`/projects/${project.id}/sessions/${current.id}/instructions`),{content,model_id:activeModelId,mode,attachment_ids:attachments.map(a=>a.id),queue:!!opts.queue&&busy,steer:!!opts.steer&&busy,team:teamMode&&activeModelId!==ADAPTIVE,context:chips});
    setSessionId(current.id);setNewSession(false);localStorage.setItem(`frontier.session.${project.id}`,current.id);
    setInput('');setAttachments([]);setChips([]);follow.current=true;await refresh();
   }catch(e){setError((e as Error).message)}finally{setSending(false)}
@@ -278,8 +280,8 @@ export default function DesktopWorkspace(){
      {(newSession||!session||!session.messages.length)&&repo.data?.repo&&!session?.worktree&&<select aria-label="Where this session works" value={inBranch?'branch':'folder'} onChange={e=>setInBranch(e.target.value==='branch')} title={inBranch?'A new branch in its own worktree beside the project, so other sessions are not disturbed.':'The project folder itself.'}><option value="folder">In this folder</option><option value="branch">On a new branch</option></select>}
     </div>
     {busy
-     ?<span className="send-group"><button className="send-button queue" aria-label="Queue for after this turn" title="Queue for after this turn (Enter)" disabled={!input.trim()||sending||uploading} onClick={()=>send({queue:true})}>{sending?<LoaderCircle size={16} className="spin"/>:<Clock size={15}/>}</button><button className="send-button stop" aria-label="Stop this turn" title="Stop this turn" onClick={()=>setCancel(true)}><Square size={13}/></button></span>
-     :<button className="send-button" title="Send (Enter)" aria-label="Send" disabled={!project||!input.trim()||sending||uploading} onClick={()=>send()}>{sending?<LoaderCircle size={16} className="spin"/>:<ArrowUp size={18}/>}</button>}
+     ?<span className="send-group"><button className="send-button queue" aria-label="Queue for after this turn" title="Queue for after this turn (Enter)" disabled={!(input.trim()||attachments.length)||sending||uploading} onClick={()=>send({queue:true})}>{sending?<LoaderCircle size={16} className="spin"/>:<Clock size={15}/>}</button><button className="send-button stop" aria-label="Stop this turn" title="Stop this turn" onClick={()=>setCancel(true)}><Square size={13}/></button></span>
+     :<button className="send-button" title="Send (Enter)" aria-label="Send" disabled={!project||!(input.trim()||attachments.length)||sending||uploading} onClick={()=>send()}>{sending?<LoaderCircle size={16} className="spin"/>:<ArrowUp size={18}/>}</button>}
     </div>
    </div>
    <div className="composer-footnote">

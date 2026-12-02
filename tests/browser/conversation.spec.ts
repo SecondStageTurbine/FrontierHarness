@@ -333,3 +333,26 @@ test('one conversation, any agent: selection, switching, team mode, rewind, snoo
  expect(doomed.length).toBeGreaterThan(0);
  expect(errors).toEqual([]);
 });
+
+test('a screenshot alone can be sent, without typing a message',async({page})=>{
+ const request=page.request;
+ // The browser server is shared across specs: set up the owner if this runs first, else sign in as it.
+ const owner={username:'desktop-tester',password:'desktop-test-password-2026'};
+ await request.post('/api/auth/setup',{data:owner});
+ expect((await request.post('/api/auth/login',{data:owner})).ok()).toBeTruthy();
+ const t=(await (await request.get('/api/tenants')).json())[0]?.id??(await (await request.post('/api/tenants',{data:{name:'Image only workspace'}})).json()).id;
+ await request.post(`/api/t/${t}/models`,{data:{name:'Claude',provider:'claude_cli',model_name:'sonnet'}});
+ await request.post(`/api/t/${t}/projects`,{data:{name:'Image project'}});
+ await page.goto('/');
+ await page.locator('.project-row',{hasText:'Image project'}).locator('.project-main').click();
+ await page.locator('.new-session-button').click();
+ await page.getByLabel('Agent',{exact:true}).selectOption({label:'Claude'});
+ const send=page.getByRole('button',{name:'Send',exact:true});
+ await expect(send).toBeDisabled();
+ await page.locator('input[type=file][multiple]').setInputFiles({name:'shot.png',mimeType:'image/png',buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==','base64')});
+ await expect(page.locator('.composer-attachments')).toContainText('shot.png');
+ await expect(send).toBeEnabled();
+ await send.click();
+ await expect(page.locator('.user-message')).toContainText('Look at the attached image.');
+ await expect(page.locator('.agent-turn')).toContainText('Done.',{timeout:15000});
+});
