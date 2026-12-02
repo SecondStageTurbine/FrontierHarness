@@ -34,7 +34,7 @@ looked like before and after so any turn can be reverted.
 
 | | |
 |---|---|
-| **Git-native sessions** | Stage, diff, commit and push from the Changes panel; every editing turn is checkpointed so **Revert this turn** restores it exactly; a session can start on its own branch in its own worktree; one message can fan out to several agents at once. |
+| **Git-native sessions** | Stage, diff, commit and push from the Changes panel; every editing turn is checkpointed so **Revert this turn** restores it exactly; a session can start on its own branch in its own worktree; one message can fan out to several agents at once, and one agent can then reconcile their attempts into a single change. |
 | **Pull requests, fully** | Open one from the session's branch, stacked on another if you like; request reviewers, label it, review it with an agent's draft, merge it or turn on auto-merge, and hand review comments to the agent. |
 | **Work alongside the agent** | A real terminal in the project folder, a file editor, project and conversation search, clickable `file:line` links, a preview of the dev server, and any panel popped out into its own window for a second monitor. |
 | **A plan that outlives a conversation** | Each project has a task board that you, team mode and every agent keep up to date, so a later session picks up where an earlier one left off. |
@@ -156,7 +156,7 @@ Before and after every turn that may edit files, Frontier checkpoints the whole 
 
 A new session can start **On a new branch**: Frontier adds a git worktree in `Frontier Worktrees` beside its managed projects, on a branch named from your first message. The agent, the Files panel, the Changes panel, the terminal and your own project checks all work in that worktree, so parallel sessions never write over each other. The branch chip in the session header says where you are. Right-click the session and choose **Remove worktree** to delete the folder; the branch and its commits stay in the repository.
 
-**Fan-out.** With more than one agent connected and a repository open, the split icon beside the composer sends the same message to several agents at once. Each gets its own session on its own branch in its own worktree, named from the message and the agent, so the results sit side by side in the sidebar and their diffs in the Changes panel.
+**Fan-out.** With more than one agent connected and a repository open, the split icon beside the composer sends the same message to several agents at once. Each gets its own session on its own branch in its own worktree, named from the message and the agent, so the results sit side by side in the sidebar and their diffs in the Changes panel. When they have finished, **Reconcile fan-out** in any of those sessions' right-click menu hands every attempt (its final reply and its diff from the shared starting commit) to the agent selected in the composer, in a new session on a new branch from that same commit. It lists what the attempts agree on and where they differ, checks the disagreements against the code, and builds one combined change, running the tests when the project has them.
 
 ### Team mode
 

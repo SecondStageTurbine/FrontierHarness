@@ -230,6 +230,48 @@ def test_fan_out_gives_each_agent_its_own_worktree_session(tmp_path):
         assert not (root/'answer.txt').exists()
 
 
+def test_reconcile_hands_every_fan_out_attempt_to_one_agent_on_a_new_branch(tmp_path):
+    pytest.importorskip('backend.gitops')
+    from backend import gitops
+    if not gitops.available():
+        pytest.skip('git is not installed')
+    agent = ScriptedAgent(writes={'answer.txt': 'mine'})
+    with TestClient(create_app(str(tmp_path/'state'), agent)) as c:
+        t = setup(c); a = connect_agent(c, t)
+        b = c.post(f'/api/t/{t}/models', json={'name': 'Codex', 'provider': 'codex_cli', 'model_name': 'gpt-5.5'}).json()['id']
+        root = tmp_path/'repo'; root.mkdir()
+        git = ['git', '-c', 'user.name=T', '-c', 'user.email=t@x']
+        subprocess.run(['git', 'init', '-q', '-b', 'main'], cwd=root, check=True)
+        (root/'README.md').write_text('hi', encoding='utf-8')
+        subprocess.run([*git, 'add', '-A'], cwd=root, check=True)
+        subprocess.run([*git, 'commit', '-q', '-m', 'first'], cwd=root, check=True)
+        p = c.post(f'/api/t/{t}/projects', json={'name': 'Repo', 'root': str(root)}).json()
+        base = f'/api/t/{t}/projects/{p["id"]}'
+        def settle(sid):
+            for _ in range(100):
+                if c.get(f'{base}/sessions/{sid}').json()['messages'][-1]['status'] != 'running':
+                    return
+                time.sleep(0.05)
+        sessions = c.post(f'{base}/fanout', json={'content': 'Write the answer.', 'model_ids': [a, b], 'mode': 'edit'}).json()
+        group = sessions[0]['fanout']['id']
+        assert all(s['fanout']['id'] == group and s['fanout']['base'] for s in sessions)
+        for s in sessions:
+            settle(s['id'])
+        # Moving main on afterwards must not change the commit the reconcile starts from.
+        (root/'later.txt').write_text('later', encoding='utf-8')
+        subprocess.run([*git, 'add', '-A'], cwd=root, check=True)
+        subprocess.run([*git, 'commit', '-q', '-m', 'later'], cwd=root, check=True)
+        made = c.post(f'{base}/fanout/{group}/reconcile', json={'model_id': a, 'mode': 'edit'})
+        assert made.status_code == 200, made.text
+        merged = made.json()
+        assert merged['reconciles'] == group and merged['worktree']['branch'] not in {s['worktree']['branch'] for s in sessions}
+        settle(merged['id'])
+        prompt = agent.calls[-1]['prompt']
+        assert 'Attempt 1' in prompt and 'Attempt 2' in prompt and prompt.count('+mine') == 2 and 'Write the answer.' in prompt
+        assert not (Path(merged['worktree']['path'])/'later.txt').exists()
+        assert c.post(f'{base}/fanout/nope/reconcile', json={'model_id': a}).status_code == 422
+
+
 def test_usage_sums_finished_turns_by_model_project_and_day(tmp_path):
     with TestClient(create_app(str(tmp_path/'state'), ScriptedAgent(reply='ok'))) as c:
         t = setup(c); a = connect_agent(c, t)

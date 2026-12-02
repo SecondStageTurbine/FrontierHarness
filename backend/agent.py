@@ -1502,10 +1502,12 @@ class AgentRunner:
         if not model_ids:
             raise ValueError('Choose at least one agent.')
         sessions = []
+        # The group and the commit every attempt starts from, so they can be reconciled later.
+        group = {'id': uid(), 'base': (await gitops.run(project['root'], 'rev-parse', 'HEAD')).strip() if await gitops.has_head(project['root']) else None}
         for model_id in dict.fromkeys(model_ids):
             config = self.select(tenant_id, model_id)
             session = {'id': uid(), 'project_id': project_id, 'name': f'{content.splitlines()[0][:60]} · {config["name"]}', 'messages': [], 'commands': [],
-                       'created_at': now(), 'updated_at': now(), 'auto_named': False}
+                       'created_at': now(), 'updated_at': now(), 'auto_named': False, 'fanout': group}
             branch = gitops.branch_name(content.splitlines()[0] + ' ' + config['name'], session['id'][:6])
             location = self.files.worktree_location(tenant_id, project_id, branch)
             await gitops.worktree_add(project['root'], location, branch, copy=project.get('worktree_copy') or [])
@@ -1514,6 +1516,48 @@ class AgentRunner:
             self.send(tenant_id, project_id, session['id'], content, model_id, mode)
             sessions.append(self.store.get(tenant_id, 'sessions', session['id']))
         return sessions
+
+    async def reconcile(self, tenant_id, project_id, fanout_id, model_id, mode):
+        """Give one agent every attempt of a fan-out, the final reply and the diff of each, in a new
+        session on its own branch. It keeps what the attempts agree on and builds one result from them."""
+        project = self.store.get(tenant_id, 'projects', project_id)
+        attempts = [s for s in self.store.list(tenant_id, 'sessions')
+                    if s.get('project_id') == project_id and (s.get('fanout') or {}).get('id') == fanout_id and s.get('worktree')]
+        if len(attempts) < 2:
+            raise ValueError('Reconciling needs at least two fanned-out sessions that still have their worktrees.')
+        for s in attempts:
+            self.ensure_idle(tenant_id, s['id'])
+        base = attempts[0]['fanout'].get('base')
+        sections = []
+        for s in reversed(attempts):  # store.list is newest first; keep the order they were started in.
+            reply = next((m.get('content') or '' for m in reversed(s['messages']) if m['role'] == 'assistant'), '')
+            diff = ''
+            if base and Path(s['worktree']['path']).is_dir():
+                snapshot = await gitops.checkpoint(s['worktree']['path'], 'Frontier reconcile')
+                if snapshot:
+                    diff = await gitops.run(s['worktree']['path'], 'diff', '--stat', '--patch', base, snapshot)
+            # ponytail: fixed per-attempt caps; summarize oversized diffs first if 8 large attempts overflow a context.
+            sections.append(f'### Attempt {len(sections)+1}: {s["name"]} (branch {s["worktree"]["branch"]})\n\n'
+                            f'Final reply:\n{reply[-6000:] or "(none)"}\n\nDiff against the starting commit:\n'
+                            + (diff[:20000] + ('\n… (diff truncated)' if len(diff) > 20000 else '') if diff.strip() else '(no file changes)'))
+        task = next((m['content'] for m in attempts[-1]['messages'] if m['role'] == 'user'), '')
+        prompt = (f'The same task was given to {len(attempts)} agents independently, each on its own branch from the same commit. '
+                  'Reconcile their attempts:\n'
+                  '1. List the findings or changes the attempts agree on, naming which attempts agree. Agreement is stronger evidence.\n'
+                  '2. List where they disagree and decide which is right, checking the code rather than trusting any attempt.\n'
+                  '3. Unless the task only asked for an answer, produce one combined change in this folder, which starts at that same commit: '
+                  'take the best parts of each attempt, drop what is wrong, and run the project\'s tests if it has them.\n\n'
+                  f'## The task\n\n{task}\n\n## The attempts\n\n' + '\n\n'.join(sections))
+        config = self.select(tenant_id, model_id) if model_id != ADAPTIVE else {'name': 'Adaptive'}
+        session = {'id': uid(), 'project_id': project_id, 'name': f'Reconcile: {task.splitlines()[0][:50] if task else "fan-out"} · {config["name"]}',
+                   'messages': [], 'commands': [], 'created_at': now(), 'updated_at': now(), 'auto_named': False, 'reconciles': fanout_id}
+        branch = gitops.branch_name('reconcile ' + (task.splitlines()[0] if task else ''), session['id'][:6])
+        location = self.files.worktree_location(tenant_id, project_id, branch)
+        await gitops.worktree_add(project['root'], location, branch, copy=project.get('worktree_copy') or [], start=base)
+        session['worktree'] = {'path': str(location), 'branch': branch}
+        self.store.put(tenant_id, 'sessions', session)
+        self.send(tenant_id, project_id, session['id'], prompt, model_id, mode)
+        return self.store.get(tenant_id, 'sessions', session['id'])
 
     def writer(self, tenant_id, session, project):
         """The agent that writes on the conversation's behalf: its last one, the project's, or any."""

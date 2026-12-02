@@ -39,6 +39,7 @@ from .schemas import (
     CommitInput,
     DevServerInput,
     FanoutInput,
+    ReconcileInput,
     FileWrite,
     GitPaths,
     HistoryImportInput,
@@ -621,6 +622,11 @@ def install_desktop_routes(app,store,runner,user,scoped,create_session):
     async def fanout(tenant_id:str,project_id:str,payload:FanoutInput,request:Request):
         scoped(request,tenant_id)
         return await runner.fanout(tenant_id,project_id,payload.content,payload.model_ids,payload.mode)
+
+    @app.post('/api/t/{tenant_id}/projects/{project_id}/fanout/{fanout_id}/reconcile')
+    async def reconcile(tenant_id:str,project_id:str,fanout_id:str,payload:ReconcileInput,request:Request):
+        scoped(request,tenant_id)
+        return await runner.reconcile(tenant_id,project_id,fanout_id,payload.model_id,payload.mode)
 
     # ── Automations: scheduled or webhook-triggered turns ──
     @app.get('/api/t/{tenant_id}/automations')

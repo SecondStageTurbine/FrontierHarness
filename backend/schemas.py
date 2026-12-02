@@ -273,6 +273,10 @@ class FanoutInput(StrictModel):
     model_ids: list[str] = Field(min_length=1, max_length=8)
     mode: Mode = 'edit'
 
+class ReconcileInput(StrictModel):
+    model_id: str = Field(min_length=1)
+    mode: Mode = 'edit'
+
 class AutomationInput(StrictModel):
     name: str = Field(min_length=1, max_length=80)
     project_id: str = Field(min_length=1)
