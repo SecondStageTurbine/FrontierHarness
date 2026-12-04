@@ -1,4 +1,7 @@
 fastapi>=0.115,<1
+# FastAPI 0.165.1 depends on opentelemetry-api and calls its _logs.get_logger with arguments 1.46.0 no longer
+# takes, so every request fails. Lift this once FastAPI is fixed.
+opentelemetry-api>=1.44,<1.46
 uvicorn>=0.34,<1
 pydantic>=2.10,<3
 openai>=2,<3
