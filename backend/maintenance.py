@@ -16,7 +16,20 @@ from .localprocess import child_env, child_flags, terminate
 from .store import now, uid
 
 # npm packages Frontier can update. The Antigravity CLI is a native install that updates itself (`agy update`).
-PACKAGES = {'claude_cli': '@anthropic-ai/claude-code', 'codex_cli': '@openai/codex', 'opencode_cli': 'opencode-ai'}
+# OpenCode 2 is @opencode/cli; the old opencode-ai package stopped at 1.x, so an install of it is not updated from here
+# (npm cannot put @opencode/cli's `opencode` over opencode-ai's). OpenCode's native install updates itself.
+PACKAGES = {'claude_cli': '@anthropic-ai/claude-code', 'codex_cli': '@openai/codex', 'opencode_cli': '@opencode/cli'}
+
+
+def opencode_native(launch):
+    """An OpenCode from its own installer (~/.opencode/bin), which updates itself with `opencode upgrade`."""
+    return bool(launch) and Path(launch[0]).parent == Path.home()/'.opencode'/'bin'
+
+
+def updatable(provider, launch):
+    if provider == 'opencode_cli':
+        return opencode_native(launch) or any('@opencode' in part for part in launch)
+    return provider in PACKAGES and any('node_modules' in part or 'npm' in part.lower() for part in launch)
 
 
 def npm_argv():
@@ -47,7 +60,7 @@ async def versions():
             return row
         try:
             launch = resolve_cli(provider)
-            row['updatable'] = provider in PACKAGES and any('node_modules' in part or 'npm' in part.lower() for part in launch)
+            row['updatable'] = updatable(provider, launch)
             code, out, _ = await npm('view', PACKAGES[provider], 'version', timeout=30) if provider in PACKAGES else (1, '', '')
             if code == 0 and out.strip():
                 row['latest'] = out.strip().splitlines()[-1]
@@ -60,6 +73,17 @@ async def versions():
 async def update(provider):
     if provider not in PACKAGES:
         raise ProviderError('Unknown tool.')
+    launch = resolve_cli(provider)
+    if provider == 'opencode_cli' and opencode_native(launch):
+        try:
+            code, out, err = await localprocess.run([*launch, 'upgrade'], 600, env=child_env(NO_COLOR='1'))
+        except TimeoutError:
+            raise ProviderError('OpenCode did not finish upgrading in time.') from None
+        if code != 0:
+            raise ProviderError(f'OpenCode could not upgrade itself: {(err or out).decode("utf-8", "replace").strip()[:600]}')
+        return await probe_cli(provider)
+    if not updatable(provider, launch):
+        raise ProviderError(f'This {CLI_TOOLS[provider][2]} was not installed in a way Frontier can update; update it with its own installer.')
     code, out, err = await npm('install', '-g', f'{PACKAGES[provider]}@latest', timeout=600)
     if code != 0:
         raise ProviderError(f'npm could not update {CLI_TOOLS[provider][2]}: {(err or out).strip()[:600]}')
@@ -319,7 +343,7 @@ def resume_cli(store, tenant_id, project, source, key):
 INSTALL = {
     'claude_cli': {'install': 'irm https://claude.ai/install.ps1 | iex', 'signin': 'claude', 'models': ['sonnet', 'opus', 'haiku', 'fable'], 'default': 'sonnet'},
     'codex_cli': {'install': 'npm install -g @openai/codex', 'signin': 'codex login', 'models': ['gpt-6-sol', 'gpt-6-astra', 'gpt-6-luna'], 'default': 'gpt-6-sol'},
-    'opencode_cli': {'install': 'npm install -g opencode-ai', 'signin': 'opencode auth login', 'models': [], 'default': ''},
+    'opencode_cli': {'install': 'npm install -g @opencode/cli', 'signin': 'opencode auth login', 'models': [], 'default': ''},
     'gemini_cli': {'install': 'Install the Antigravity CLI from https://antigravity.google', 'signin': 'agy', 'models': [], 'default': ''},
     'deepseek_harness': {'install': 'Install DeepSeek Harness from https://github.com/deepseek-ai/deepseek-harness', 'signin': 'Configure the headless profile in DeepSeek Harness', 'models': ['headless'], 'default': 'headless'},
 }
@@ -404,7 +428,10 @@ def opencode_default():
         if path.is_file():
             try:
                 from .vscode_themes import jsonc
-                return jsonc(path.read_text(encoding='utf-8', errors='replace')).get('model')
+                model = jsonc(path.read_text(encoding='utf-8', errors='replace')).get('model')
+                if isinstance(model, dict):  # OpenCode 2: {"providerID": ..., "model": ...}
+                    model = f'{model.get("providerID")}/{model.get("model")}' if model.get('providerID') and model.get('model') else None
+                return model
             except ValueError:
                 return None
     return None

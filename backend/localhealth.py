@@ -7,7 +7,6 @@ harness asks that server whether it is up and serving the model. Cloud agents ar
 a server that answers with an empty list is taken at its word that it is running.
 """
 import asyncio
-import json
 import os
 import time
 from collections import Counter
@@ -23,7 +22,26 @@ _slots: dict[str, tuple[float, int | None]] = {}
 
 
 def config_path():
-    return Path(os.environ.get('OPENCODE_CONFIG') or Path.home()/'.config'/'opencode'/'opencode.json')
+    if os.environ.get('OPENCODE_CONFIG'):
+        return Path(os.environ['OPENCODE_CONFIG'])
+    folder = Path.home()/'.config'/'opencode'
+    return next((p for p in (folder/'opencode.json', folder/'opencode.jsonc') if p.is_file()), folder/'opencode.json')
+
+
+def read_config():
+    """OpenCode's settings, comments allowed (opencode.jsonc); {} when there are none to read."""
+    from .vscode_themes import jsonc
+    try:
+        data = jsonc(config_path().read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def config_providers(data):
+    """Provider name -> its settings. OpenCode 1 writes "provider" with "options"; OpenCode 2 "providers" with "settings"."""
+    found = data.get('providers') or data.get('provider') or {}
+    return found if isinstance(found, dict) else {}
 
 
 def local_providers():
@@ -31,13 +49,9 @@ def local_providers():
 
     Only the address is read. Whatever else the file holds stays where it is.
     """
-    try:
-        data = json.loads(config_path().read_text(encoding='utf-8'))
-    except (OSError, ValueError):
-        return {}
     found = {}
-    for name, spec in (data.get('provider') or {}).items():
-        base = ((spec or {}).get('options') or {}).get('baseURL') or ''
+    for name, spec in config_providers(read_config()).items():
+        base = ((spec or {}).get('options') or (spec or {}).get('settings') or {}).get('baseURL') or ''
         if (urlparse(base).hostname or '') in ('127.0.0.1', 'localhost', '::1'):
             found[name] = base.rstrip('/')
     return found
@@ -59,11 +73,7 @@ def context_limit(model):
     found = server_for(model)
     if not found:
         return None
-    try:
-        data = json.loads(config_path().read_text(encoding='utf-8'))
-    except (OSError, ValueError):
-        return None
-    spec = (((data.get('provider') or {}).get(found[0]) or {}).get('models') or {}).get(found[2]) or {}
+    spec = ((config_providers(read_config()).get(found[0]) or {}).get('models') or {}).get(found[2]) or {}
     limit = (spec.get('limit') or {}).get('context')
     return limit if isinstance(limit, int) and limit > 0 else None
 

@@ -15,12 +15,14 @@ import logging
 import os
 import re
 import shutil
+import subprocess
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from .localprocess import child_env, child_flags, terminate
+from .schemas import valid_effort
 from .store import Store
 
 # The package entry point keeps a shim-only npm install usable: create_subprocess_exec cannot
@@ -185,10 +187,44 @@ def refresh_path():
     os.environ['PATH'] = ';'.join(merged)
 
 
+_versions: dict = {}
+
+
+def tool_version(launch):
+    """(major, minor, patch) a tool reports with --version, cached by its launch command and the program's modification
+    time; (0,) when it will not say. `launch` is a path or a whole launch command (node and a script, say)."""
+    argv = [str(launch)] if isinstance(launch, (str, Path)) else [str(part) for part in launch]
+    try:
+        key = (tuple(argv), os.stat(argv[-1]).st_mtime)
+    except (OSError, IndexError):
+        return (0,)
+    if key not in _versions:
+        try:
+            out = subprocess.run([*argv, '--version'], capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL,
+                                 env=child_env(NO_COLOR='1'), **child_flags()).stdout
+            found = re.search(r'(\d+)\.(\d+)\.(\d+)', out or '')
+            _versions[key] = tuple(int(n) for n in found.groups()) if found else (0,)
+        except (OSError, subprocess.SubprocessError):
+            _versions[key] = (0,)
+    return _versions[key]
+
+
+def opencode_major(launch):
+    """OpenCode's major version for this launch command. 2 changed its command line (see agent_argv); 1 is assumed
+    when the tool will not say, since that is the command line Frontier has always used."""
+    return tool_version(launch)[0] or 1
+
+
 def locate(provider):
     """The tool on PATH, else in the folders its installers use; None when it is nowhere."""
     name = CLI_TOOLS[provider][0]
     found = shutil.which(name)
+    if found and provider == 'opencode_cli':
+        # OpenCode 2 installs natively to ~/.opencode/bin while an npm 1.x may still be first on the PATH (the npm
+        # package opencode-ai stopped at 1.x). Two installs: the newer one takes the turns.
+        native = next((c for c in (Path.home()/'.opencode'/'bin'/(name+'.exe'), Path.home()/'.opencode'/'bin'/name) if c.is_file()), None)
+        if native and Path(native).resolve() != Path(found).resolve() and tool_version(native) > tool_version(found):
+            return str(native)
     if found:
         return found
     refresh_path()
@@ -266,7 +302,7 @@ def resolve_cli(provider):
             return [str(exe), '--expose-internals', str(script)]
     hint = {'claude_cli': 'Install it from https://claude.com/claude-code (in PowerShell: irm https://claude.ai/install.ps1 | iex), run `claude` once in a terminal to sign in',
             'codex_cli': 'Install it with `npm install -g @openai/codex`, run `codex login` once',
-            'opencode_cli': 'Install it with `npm install -g opencode-ai`, run `opencode auth login` once',
+            'opencode_cli': 'Install it with `npm install -g @opencode/cli` (or OpenCode\'s own installer from https://opencode.ai), run `opencode auth login` once',
             'gemini_cli': 'Install it from https://antigravity.google, run `agy` once in a terminal to sign in'}.get(provider, 'Install it and sign in once in a terminal')
     raise ProviderError(f'The {label} command line tool was not found on this computer: `{name}` is not on the PATH and not in the folders its installer uses. {hint}, then press Test connection again.')
 
@@ -365,6 +401,9 @@ def agent_argv(provider, launch, model_name, mode, root, final_path, extras=None
             disallowed += ['Read(./.env)', 'Read(./.env.*)', 'Read(**/.env)', 'Read(**/.env.*)']
         argv = [*launch, '-p', '--output-format', 'stream-json', '--verbose', '--model', model_name,
                 '--permission-mode', {'read': 'dontAsk', 'edit': 'acceptEdits', 'auto': 'bypassPermissions'}[mode]]
+        if extras.get('effort'):
+            # Only ever the user's choice: Frontier leaves Claude's own effort alone, since its prompt cache is keyed on it.
+            argv += ['--effort', extras['effort']]
         if disallowed:
             argv += ['--disallowedTools', *disallowed]
         if extras.get('steer'):
@@ -440,10 +479,28 @@ def agent_argv(provider, launch, model_name, mode, root, final_path, extras=None
         # conversation. Plan mode is agy's read only; Full auto approves every tool without asking.
         argv = [*launch, '--input-format', 'stream-json', '--output-format', 'stream-json', '--print=', '--model', model_name]
         return argv + (['--dangerously-skip-permissions'] if mode == 'auto' else ['--mode', 'plan' if mode == 'read' else 'accept-edits'])
-    # --print-logs at ERROR: OpenCode exits on an internal error before its log file is flushed, so the
+    # --print-logs at error level: OpenCode exits on an internal error before its log file is flushed, so the
     # cause behind "Unexpected server error" is only ever on stderr (opencode_reason reads it from there).
+    if extras.get('opencode_major', 1) >= 2:
+        # OpenCode 2 runs turns on one shared background server by default, which never sees this process's
+        # environment: the turn's MCP servers (OPENCODE_CONFIG_CONTENT), its signed-in account (XDG_DATA_HOME) and
+        # Frontier's sandbox would all be lost. --standalone gives the turn a private server of its own.
+        # Its effort rides on the model (provider/model#variant), and its log levels are lower case.
+        model = model_name + (f'#{extras["effort"]}' if extras.get('effort') else '')
+        argv = [*launch, 'run', '--standalone', '--format', 'json', '--print-logs', '--log-level', 'error', '--model', model,
+                '--agent', 'plan' if mode == 'read' else 'build']
+        if extras.get('resume'):
+            argv += ['--session', extras['resume']]
+        argv += ['--auto'] if mode == 'auto' else []
+        if extras.get('slash'):
+            # OpenCode 2 has no --command: the command goes as the message, the way its own screen takes it.
+            slash = extras['slash']
+            argv += [f'/{slash["name"]}' + (f' {slash["args"]}' if slash['args'] else '')]
+        return argv
     argv = [*launch, 'run', '--format', 'json', '--print-logs', '--log-level', 'ERROR', '--model', model_name,
             '--agent', 'plan' if mode == 'read' else 'build']
+    if extras.get('effort'):
+        argv += ['--variant', extras['effort']]  # OpenCode's provider-specific reasoning effort.
     if extras.get('resume'):
         argv += ['--session', extras['resume']]
     if extras.get('slash'):
@@ -908,6 +965,10 @@ class ModelBroker:
                 extras['mcp_servers'] = servers
             if provider == 'opencode_cli' and servers:
                 env['OPENCODE_CONFIG_CONTENT'] = json.dumps(mcp_config_for_opencode(servers))
+            # A turn names its effort; a call that does not (a team's lead, a summary) runs at the agent's default.
+            extras['effort'] = valid_effort(provider, extras['effort'] if 'effort' in extras else config.get('effort'))
+            if provider == 'opencode_cli':
+                extras['opencode_major'] = await asyncio.to_thread(opencode_major, launch)
             argv = [*(extras.get('argv_prefix') or []), *agent_argv(provider, launch, config['model_name'], mode, root, final, extras)]
             try:
                 async with asyncio.timeout(extras.get('timeout') or TURN_TIMEOUT):

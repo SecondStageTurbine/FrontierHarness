@@ -31,6 +31,7 @@ from . import rules
 from .adaptive import ADAPTIVE, MAX_ESCALATIONS
 from .broker import CLI_TOOLS, ProviderError, Steer, cooling
 from .projects import ProjectFiles, shared_chat_files
+from .schemas import valid_effort
 from .store import TenantIsolationViolationException, now, uid
 
 # What the agent may do to the project this turn. The names are ours; each tool spells the
@@ -388,6 +389,17 @@ def resumable(session, config, root, project, message):
     except OSError:
         same = False
     return native if same else None
+
+
+def turn_effort(config, chosen=None, jev=None):
+    """The effort this agent runs at: the message's choice, then the agent's default, then Jev's read of the turn
+    (Codex only, as Jev's levels are Codex's). None leaves the tool's own setting. A level the tool would refuse
+    is skipped rather than sent."""
+    provider = (config or {}).get('provider')
+    for level in (chosen, (config or {}).get('effort'), jev if provider == 'codex_cli' else None):
+        if valid_effort(provider, level):
+            return level
+    return None
 
 
 def conversation(session):
@@ -794,7 +806,7 @@ class AgentRunner:
         return self.send(tenant_id, project_id, session_id, 'Continue the team\u2019s work where it stopped.', last['model_id'], last['mode'],
                          team={'objective': asked, **last['team']})
 
-    def send(self, tenant_id, project_id, session_id, content, model_id, mode, queue=False, team=False, context=None, unattended=False):
+    def send(self, tenant_id, project_id, session_id, content, model_id, mode, queue=False, team=False, context=None, unattended=False, effort=None):
         """Record the message, start the turn, and answer immediately.
 
         The reply is written into a message that already exists and is marked running, so the
@@ -807,12 +819,12 @@ class AgentRunner:
         if mode not in MODES:
             raise ValueError('Choose read only, edit files, or full auto.')
         if not team and re.match(r'/goal\b', content.strip(), re.I):
-            return self.goal_command(tenant_id, project_id, session_id, content.strip()[5:].strip(), model_id, mode, queue)
+            return self.goal_command(tenant_id, project_id, session_id, content.strip()[5:].strip(), model_id, mode, queue, effort)
         session = self.store.get(tenant_id, 'sessions', session_id)
         if self.busy(tenant_id, session_id):
             if not queue:
                 raise ValueError('This conversation is still working. Wait for it to finish or stop it.')
-            session.setdefault('queue', []).append({'id': uid(), 'content': content, 'model_id': model_id, 'mode': mode, 'created_at': now(), 'team': team, 'context': context or []})
+            session.setdefault('queue', []).append({'id': uid(), 'content': content, 'model_id': model_id, 'mode': mode, 'created_at': now(), 'team': team, 'context': context or [], 'effort': effort})
             return self.store.put(tenant_id, 'sessions', session)
         project = self.store.get(tenant_id, 'projects', project_id)
         if not self.files.root(tenant_id, project_id, session_id).is_dir():
@@ -841,7 +853,7 @@ class AgentRunner:
                  'model_id': None if adaptive_turn else model_id,
                  'model_name': 'Adaptive' if adaptive_turn else config['name'],
                  'provider': None if adaptive_turn else config['provider'],
-                 'mode': mode, 'switched_from': switched_from,
+                 'mode': mode, 'switched_from': switched_from, 'effort': effort,
                  'routing': {'mode': 'adaptive', 'status': 'choosing'} if adaptive_turn else {'mode': 'manual', **({'unattended': True} if unattended else {})},
                  'changes': [], 'input_tokens': None, 'output_tokens': None,
                  'created_at': now(), 'finished_at': None}
@@ -909,11 +921,11 @@ class AgentRunner:
         item, session['queue'] = queued[0], queued[1:]
         self.store.put(tenant_id, 'sessions', session)
         try:
-            self.send(tenant_id, project_id, session_id, item['content'], item['model_id'], item['mode'], team=item.get('team', False), context=item.get('context'))
+            self.send(tenant_id, project_id, session_id, item['content'], item['model_id'], item['mode'], team=item.get('team', False), context=item.get('context'), effort=item.get('effort'))
         except (ValueError, FileNotFoundError, TenantIsolationViolationException) as exc:
             self.store.event(tenant_id, session_id, 'queue.dropped', f'A queued message could not start: {exc}')
 
-    def goal_command(self, tenant_id, project_id, session_id, rest, model_id, mode, queue=False):
+    def goal_command(self, tenant_id, project_id, session_id, rest, model_id, mode, queue=False, effort=None):
         """/goal <objective> sets the session's goal and starts on it; /goal clear drops it; /goal resume (or a bare /goal)
         picks a paused or blocked one back up with a fresh turn budget, on the agent and posture now selected."""
         session = self.store.get(tenant_id, 'sessions', session_id)
@@ -928,16 +940,16 @@ class AgentRunner:
             if not goal or goal.get('status') not in ('paused', 'blocked'):
                 raise ValueError('Type /goal followed by what you want done.' if not goal or goal.get('status') in ('cleared', 'complete')
                                  else 'The goal is already being worked on.')
-            goal.update(status='active', turns=0, misses=0, model_id=model_id, mode=mode, note=None)
+            goal.update(status='active', turns=0, misses=0, model_id=model_id, mode=mode, effort=effort, note=None)
             content = 'Continue toward the goal.'
         else:
             goal = {'objective': rest[:4000], 'status': 'active', 'turns': 0, 'misses': 0, 'max_turns': slash.MAX_GOAL_TURNS,
-                    'model_id': model_id, 'mode': mode, 'started_at': now(), 'note': None}
+                    'model_id': model_id, 'mode': mode, 'effort': effort, 'started_at': now(), 'note': None}
             content = f'Goal: {goal["objective"]}'
         session['goal'] = goal
         self.store.put(tenant_id, 'sessions', session)
         self.store.event(tenant_id, session_id, 'goal.set', f'Goal: {goal["objective"][:200]}')
-        return self.send(tenant_id, project_id, session_id, content, model_id, mode, queue=queue)
+        return self.send(tenant_id, project_id, session_id, content, model_id, mode, queue=queue, effort=effort)
 
     def advance_goal(self, tenant_id, project_id, session):
         """After a turn: a goal the agent reports complete or blocked ends; one still in progress gets its next turn,
@@ -968,7 +980,7 @@ class AgentRunner:
             return
         try:
             self.send(tenant_id, project_id, session['id'], f'Keep working toward the goal (turn {goal["turns"] + 1} of {goal.get("max_turns", slash.MAX_GOAL_TURNS)}).',
-                      goal['model_id'], goal['mode'])
+                      goal['model_id'], goal['mode'], effort=goal.get('effort'))
         except (ValueError, FileNotFoundError, TenantIsolationViolationException) as exc:
             goal.update(status='paused', note=f'The next turn could not start: {exc}')
             self.store.put(tenant_id, 'sessions', session)
@@ -998,7 +1010,7 @@ class AgentRunner:
         adaptive_turn = (last.get('routing') or {}).get('mode') == 'adaptive'
         try:
             session = self.send(tenant_id, project_id, session['id'], content, ADAPTIVE if adaptive_turn else last['model_id'], last['mode'],
-                                unattended=bool(asked.get('unattended')))
+                                unattended=bool(asked.get('unattended')), effort=last.get('effort'))
         except (ValueError, FileNotFoundError, TenantIsolationViolationException) as exc:
             self.store.event(tenant_id, session['id'], 'turn.carry_on_failed', f'Could not go on by itself: {exc}')
             return
@@ -1124,49 +1136,62 @@ class AgentRunner:
         token = secrets.token_urlsafe(24)
         self.turn_tokens[token] = (tenant_id, project_id, session_id, message_id)
         steer = None if message.get('team') else self.steers.setdefault((tenant_id, session_id), Steer())
-        await asyncio.to_thread(ensure_firefox, project)
-        await asyncio.to_thread(ensure_own_browser, project)
-        await asyncio.to_thread(ensure_full_browser, project)
-        agent_browser = uses_agent_browser(project)
-        if agent_browser and not await asyncio.to_thread(start_agent_browser, project, session_id):
-            agent_browser, project = False, {**project, 'agent_browser_engine': 'playwright'}
-            self.store.event(tenant_id, session_id, 'turn.agent', 'agent-browser could not start, so this turn uses Playwright.', message_id=message_id)
-        extras = self.extras(tenant_id, token, mode, project, session_id)
-        if session.get('team_parent'):
-            extras['worker'] = True  # Held to WORKER_FLOOR: no pushing, publishing or messaging out.
-        extras['live'] = self.watch(tenant_id, session_id, message.get('model_name'))
-        # Every project gets at least 90 minutes; a project may ask for more, never less.
-        extras['timeout'] = max(MIN_TURN_MINUTES, int(project.get('turn_minutes') or 0)) * 60
-        rules = (self.store.tenant_internal(tenant_id) or {}).get('rules')
-        memory = project.get('memory')
-        environment = ' '.join(filter(None, [(self.files.python_env(root) or {}).get('note'), browser_note(project, root, session_id)])) or None
-        # An adversarial check judges the work, not the story of it, so it is not shown the board's reports.
-        board_text = None if session.get('blind') else board.render(board.tasks(self.store, tenant_id, project_id))
-        environment = ' '.join(filter(None, [environment, sandbox_note(sandbox.policy(project))])) or None
-        if project.get('kind') == 'chats':
-            # A chat is about anything; its folder is only somewhere to stand, not a codebase to look through.
-            environment = ('This is a general conversation, not about a project. The working folder is this chat\'s own scratch '
-                           'space for any files the conversation calls for; do not look through it for context.')
-            if shared_chat_files(project):
-                environment += (f' Files saved by chats before each chat had a folder of its own are in {project["root"]}; '
-                                'open one only when this conversation refers to it.')
-        goal = session.get('goal')
-        if goal and goal.get('status') == 'active' and not message.get('team'):
-            environment = ' '.join(filter(None, [environment, slash.goal_note(goal)]))
-        # A message that is one agent command runs as that tool's own command where the tool can do that without its screen.
-        asked = next((m['content'] for m in reversed(session['messages']) if m['role'] == 'user'), '')
-        command = None if message.get('team') else slash.parse(asked)
-        # Read only cannot change the folder, so it is not read twice to prove that.
-        # In a repository, the whole working tree is also checkpointed as hidden git objects, so a
-        # turn can be put back exactly, binaries included, without touching the user's branch.
-        if mode != 'read':
-            # Said in the live view: until the agent starts, this is all the turn is doing, and an empty view reads as frozen.
-            self.say(tenant_id, session_id, '— Recording the folder before the turn, so its changes can be shown afterwards.')
-            prepared = time.monotonic()
-        before, before_ref = (await asyncio.gather(asyncio.to_thread(fingerprint, self.files, tenant_id, project_id, session_id),
-                                                   self.checkpoint(root, f'Frontier: before turn {message_id}'))) if mode != 'read' else ({}, None)
-        if mode != 'read' and (spent := time.monotonic() - prepared) > SLOW_PREPARE_SECONDS:
-            logging.getLogger('frontier.agent').warning('Recording %s files before a turn took %.0f seconds in %s.', len(before), spent, root)
+        # Stopping a turn before its agent starts (the browser setup, recording the folder) still closes the message;
+        # otherwise it would stay running until the next restart. Nothing has run yet, so there are no changes to list.
+        agent_browser = False
+        try:
+            await asyncio.to_thread(ensure_firefox, project)
+            await asyncio.to_thread(ensure_own_browser, project)
+            await asyncio.to_thread(ensure_full_browser, project)
+            agent_browser = uses_agent_browser(project)
+            if agent_browser and not await asyncio.to_thread(start_agent_browser, project, session_id):
+                agent_browser, project = False, {**project, 'agent_browser_engine': 'playwright'}
+                self.store.event(tenant_id, session_id, 'turn.agent', 'agent-browser could not start, so this turn uses Playwright.', message_id=message_id)
+            extras = self.extras(tenant_id, token, mode, project, session_id)
+            if session.get('team_parent'):
+                extras['worker'] = True  # Held to WORKER_FLOOR: no pushing, publishing or messaging out.
+            extras['live'] = self.watch(tenant_id, session_id, message.get('model_name'))
+            # Every project gets at least 90 minutes; a project may ask for more, never less.
+            extras['timeout'] = max(MIN_TURN_MINUTES, int(project.get('turn_minutes') or 0)) * 60
+            rules = (self.store.tenant_internal(tenant_id) or {}).get('rules')
+            memory = project.get('memory')
+            environment = ' '.join(filter(None, [(self.files.python_env(root) or {}).get('note'), browser_note(project, root, session_id)])) or None
+            # An adversarial check judges the work, not the story of it, so it is not shown the board's reports.
+            board_text = None if session.get('blind') else board.render(board.tasks(self.store, tenant_id, project_id))
+            environment = ' '.join(filter(None, [environment, sandbox_note(sandbox.policy(project))])) or None
+            if project.get('kind') == 'chats':
+                # A chat is about anything; its folder is only somewhere to stand, not a codebase to look through.
+                environment = ('This is a general conversation, not about a project. The working folder is this chat\'s own scratch '
+                               'space for any files the conversation calls for; do not look through it for context.')
+                if shared_chat_files(project):
+                    environment += (f' Files saved by chats before each chat had a folder of its own are in {project["root"]}; '
+                                    'open one only when this conversation refers to it.')
+            goal = session.get('goal')
+            if goal and goal.get('status') == 'active' and not message.get('team'):
+                environment = ' '.join(filter(None, [environment, slash.goal_note(goal)]))
+            # A message that is one agent command runs as that tool's own command where the tool can do that without its screen.
+            asked = next((m['content'] for m in reversed(session['messages']) if m['role'] == 'user'), '')
+            command = None if message.get('team') else slash.parse(asked)
+            # Read only cannot change the folder, so it is not read twice to prove that.
+            # In a repository, the whole working tree is also checkpointed as hidden git objects, so a
+            # turn can be put back exactly, binaries included, without touching the user's branch.
+            if mode != 'read':
+                # Said in the live view: until the agent starts, this is all the turn is doing, and an empty view reads as frozen.
+                self.say(tenant_id, session_id, '— Recording the folder before the turn, so its changes can be shown afterwards.')
+                prepared = time.monotonic()
+            before, before_ref = (await asyncio.gather(asyncio.to_thread(fingerprint, self.files, tenant_id, project_id, session_id),
+                                                       self.checkpoint(root, f'Frontier: before turn {message_id}'))) if mode != 'read' else ({}, None)
+            if mode != 'read' and (spent := time.monotonic() - prepared) > SLOW_PREPARE_SECONDS:
+                logging.getLogger('frontier.agent').warning('Recording %s files before a turn took %.0f seconds in %s.', len(before), spent, root)
+        except asyncio.CancelledError:
+            self.turn_tokens.pop(token, None)
+            if steer is not None and self.steers.get((tenant_id, session_id)) is steer:
+                self.steers.pop((tenant_id, session_id), None)
+            if agent_browser:
+                await asyncio.to_thread(close_agent_browser, session_id)
+            self.finish(tenant_id, project_id, session_id, message_id, 'cancelled',
+                        'Stopped before the agent started. Nothing in the folder was changed by this turn.', None, {}, 'read')
+            raise
         status, error, result = 'complete', None, None
         attempts, tried, handoff_text, ranked, replanned = [], set(), None, [], set()
         started, composition = now(), {}  # For the turn ledger: what the last prompt sent was made of.
@@ -1190,11 +1215,12 @@ class AgentRunner:
                     # oldest messages at the hard limit, and the event explains why it had to.
                     self.store.event(tenant_id, session_id, 'session.compact_failed',
                                      f'Automatic compaction could not run ({exc}); the turn continued with the context safety limit.')
-            # How hard Codex thinks this turn, from Jev. Other tools keep their own setting: Claude's cache is keyed on it.
-            effort = (message['routing'].get('requirements') or {}).get('effort') if adaptive_turn else                 await self.effort(tenant_id, session) if config['provider'] == 'codex_cli' and not message.get('team') else None
-            if effort:
-                message['routing']['effort'] = effort
-                self.save_turn(tenant_id, session_id, message_id, routing=message['routing'])
+            # How hard the agent thinks: the user's choice for this message, then the agent's default, then Jev's
+            # read of the turn for Codex. Frontier never picks Claude's effort itself (its prompt cache is keyed on
+            # it), but sends one the user chose. Jev is asked only when nothing the user set would apply.
+            jev = (message['routing'].get('requirements') or {}).get('effort') if adaptive_turn else \
+                await self.effort(tenant_id, session) if config['provider'] == 'codex_cli' and not message.get('team') \
+                and not turn_effort(config, message.get('effort')) else None
             if message.get('team'):
                 # The lead plans and reviews under Read only; its workers take the real posture.
                 # A continued team keeps its first checkpoint, so the lead reviews everything the team did.
@@ -1211,7 +1237,13 @@ class AgentRunner:
                 rounds -= 1
                 tried.add(config['id'])
                 self.serving[(tenant_id, session_id)] = config
-                extras['effort'] = effort if config['provider'] == 'codex_cli' else None
+                extras['effort'] = turn_effort(config, message.get('effort'), jev)
+                if message['routing'].get('effort') != extras['effort']:
+                    if extras['effort']:
+                        message['routing']['effort'] = extras['effort']
+                    else:
+                        message['routing'].pop('effort', None)
+                    self.save_turn(tenant_id, session_id, message_id, routing=message['routing'])
                 visible, summary = conversation(session)
                 prompt = build_prompt(visible, bool(message.get('switched_from')), handoff_text, mode, summary,
                                       first=sum(1 for m in session['messages'] if m['role'] == 'user') == 1, rules=rules, memory=memory, environment=environment, board=board_text,
@@ -1304,8 +1336,7 @@ class AgentRunner:
                                                      f'{planner["name"]} re-planned; {config["name"]} tries again with the plan.')
                         continue
                 # Escalate: a stronger agent continues this same turn, told what happened so far, at its own default effort.
-                effort = None
-                message['routing'].pop('effort', None)
+                jev = None
                 message['routing'].update(attempts=attempts, escalations=message['routing'].get('escalations', 0) + 1)
                 self.save_turn(tenant_id, session_id, message_id, routing=message['routing'], changes=changed)
                 handoff_text = adaptive.render_handoff(adaptive.handoff(session, message, attempts))

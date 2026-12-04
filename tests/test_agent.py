@@ -89,14 +89,36 @@ async def test_one_conversation_runs_one_turn_at_a_time(tmp_path):
 
 @pytest.mark.asyncio
 async def test_stopping_a_turn_keeps_what_the_agent_already_wrote(tmp_path):
-    store, runner, project, session, folder = make(tmp_path, ScriptedAgent(delay=5))
+    agent = ScriptedAgent(delay=5)
+    store, runner, project, session, folder = make(tmp_path, agent)
     runner.send('tenant-a', project['id'], session['id'], 'long job', 'claude_cli', 'edit')
-    await asyncio.sleep(0.1)
+    for _ in range(200):  # Until the agent is really running: before that, the turn is still preparing.
+        if agent.calls:
+            break
+        await asyncio.sleep(0.05)
+    assert agent.calls
     (folder/'partial.txt').write_text('half done', encoding='utf-8')  # What an agent leaves behind mid-turn.
     await runner.cancel('tenant-a', session['id'])
     reply = store.get('tenant-a', 'sessions', session['id'])['messages'][-1]
     assert reply['status'] == 'cancelled' and (folder/'partial.txt').is_file()
     assert [c['path'] for c in reply['changes']] == ['partial.txt']
+
+
+@pytest.mark.asyncio
+async def test_stopping_a_turn_before_its_agent_starts_still_closes_it(tmp_path, monkeypatch):
+    from backend import agent as agent_module
+    async def slow_prepare(*a, **kw):
+        await asyncio.sleep(5)  # Recording a large folder before the turn.
+    agent = ScriptedAgent(delay=5)
+    store, runner, project, session, folder = make(tmp_path, agent)
+    monkeypatch.setattr(agent_module.AgentRunner, 'checkpoint', slow_prepare)
+    runner.send('tenant-a', project['id'], session['id'], 'long job', 'claude_cli', 'edit')
+    await asyncio.sleep(0.2)
+    await runner.cancel('tenant-a', session['id'])
+    reply = store.get('tenant-a', 'sessions', session['id'])['messages'][-1]
+    assert not agent.calls and reply['status'] == 'cancelled' and reply['changes'] == []
+    assert not runner.busy('tenant-a', session['id']) and not runner.turn_tokens and not runner.steers
+    runner.send('tenant-a', project['id'], session['id'], 'try again', 'claude_cli', 'edit')  # The conversation is usable again.
 
 
 @pytest.mark.asyncio

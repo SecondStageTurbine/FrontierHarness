@@ -12,7 +12,7 @@ import {Field,Modal,Confirm} from '../components/ui';
 import {api,date} from '../lib/api';
 import {notifyTurnDone} from '../lib/notify';
 import {useUpdate,UpdateBanner} from '../app/Updater';
-import {ADAPTIVE,ADAPTIVE_HINT,agentProviders,modes,modeLabels,modeHints,providerNames,working,type Mode,type Model,type Project,type Session,type GitStatus,type Approval,type Skill,type ContextChip,type SlashCommand} from '../types';
+import {ADAPTIVE,ADAPTIVE_HINT,EFFORTS,agentProviders,modes,modeLabels,modeHints,providerNames,working,type Mode,type Model,type Project,type Session,type GitStatus,type Approval,type Skill,type ContextChip,type SlashCommand} from '../types';
 import {ProjectSettings} from './ProjectSettings';
 import {SetupWizard} from './SetupWizard';
 import {ResumePicker} from './ResumePicker';
@@ -82,6 +82,8 @@ export default function DesktopWorkspace(){
  const agents=(models.data||[]).filter(m=>agentProviders.includes(m.provider));
  const [modelId,setModelId]=useState('');
  const [mode,setMode]=useState<Mode>('auto');
+ // The reasoning effort for the next message; '' leaves the agent's default. A level the agent cannot take is not sent.
+ const [effort,setEffort]=useState('');
  // Adaptive is a selection like any other and is remembered per project; a manual pick is
  // never routed, and Adaptive is only ever consulted when it is what the selector says.
  // A local agent whose server is down stays listed, greyed, and is never chosen by default.
@@ -93,6 +95,9 @@ export default function DesktopWorkspace(){
  const activeModelId=(modelId===ADAPTIVE||agents.some(a=>a.id===modelId&&(up(a)||a.id===pinnedModelId)))?modelId:agents.length?ADAPTIVE:'';
  void remembered;
  const activeAgent=activeModelId===ADAPTIVE?{name:'Adaptive'}:agents.find(a=>a.id===activeModelId);
+ const pickedAgent=activeModelId===ADAPTIVE?undefined:agents.find(a=>a.id===activeModelId);
+ const effortLevels=EFFORTS[pickedAgent?.provider||'']||[];
+ const activeEffort=effortLevels.includes(effort)?effort:'';
  const last=session?.messages.at(-1);const busy=working(last);
   const [input,setInput]=useState(''),[attachments,setAttachments]=useState<{id:string;name:string;kind?:string}[]>([]);
  const [sending,setSending]=useState(false),[uploading,setUploading]=useState(false),[error,setError]=useState(''),[cancel,setCancel]=useState(false);
@@ -133,9 +138,10 @@ export default function DesktopWorkspace(){
  useEffect(()=>{if(!project)return;const key=`frontier.seen.${project.id}`;let last:string|null=null;try{last=localStorage.getItem(key);localStorage.setItem(key,new Date().toISOString())}catch{/* private mode */}setCatchup(null);
   if(last&&Date.now()-new Date(last).getTime()>6*3600*1000)api.post<Catchup>(path(`/projects/${project.id}/catchup`),{since:last,summarize:false}).then(c=>{const n=c.counts;if(n.turns||n.commits||n.automation_runs)setCatchup(c)}).catch(()=>{})},[project?.id]);
  async function summarizeCatchup(){if(!project||!catchup)return;setSummarizing(true);setCatchupOpen(true);try{setCatchup(await api.post<Catchup>(path(`/projects/${project.id}/catchup`),{since:catchup.since,summarize:true}))}catch(e){setError((e as Error).message);setCatchupOpen(false)}finally{setSummarizing(false)}}
- useEffect(()=>{if(!project)return;setMode(project.default_mode||'auto');setModelId(project.default_model_id||ADAPTIVE);setChips([]);setTeamMode(false);setInput(sessionStorage.getItem(`frontier.composer.${project.id}`)||'');setStash(readStash(project.id));setHistoryAt(-1)},[project?.id]);
+ useEffect(()=>{if(!project)return;setMode(project.default_mode||'auto');setModelId(project.default_model_id||ADAPTIVE);setChips([]);setTeamMode(false);setInput(sessionStorage.getItem(`frontier.composer.${project.id}`)||'');setEffort(sessionStorage.getItem(`frontier.effort.${project.id}`)||'');setStash(readStash(project.id));setHistoryAt(-1)},[project?.id]);
  useEffect(()=>{if(newSession||!session)return;const chosen=sessionAgent(session);if(chosen)setModelId(chosen)},[session?.id,newSession]);
  useEffect(()=>{if(project)sessionStorage.setItem(`frontier.composer.${project.id}`,input)},[input,project?.id]);
+ useEffect(()=>{if(project)sessionStorage.setItem(`frontier.effort.${project.id}`,effort)},[effort,project?.id]);
  // Jump, not glide: a smooth scroll fires scroll events on its way down, which read as the user scrolling up and stopped following.
  // A scroll the content caused (a new turn, a reply growing, the browser keeping its place) is not the user scrolling up.
  const seenHeight=useRef(0);
@@ -215,7 +221,7 @@ export default function DesktopWorkspace(){
    let current=session;
    if(!current||newSession)current=await api.post<Session>(path(`/projects/${project.id}/sessions`),{name:'New session',worktree:inBranch&&!!repo.data?.repo,branch:inBranch?content.split('\n')[0].slice(0,60):null});
     // The backend writes each attachment into the project and names where it landed in the prompt.
-    await api.post<Session>(path(`/projects/${project.id}/sessions/${current.id}/instructions`),{content,model_id:activeModelId,mode,attachment_ids:attachments.map(a=>a.id),queue:!!opts.queue&&busy,steer:!!opts.steer&&busy,team:teamMode&&activeModelId!==ADAPTIVE,context:chips});
+    await api.post<Session>(path(`/projects/${project.id}/sessions/${current.id}/instructions`),{content,model_id:activeModelId,mode,effort:activeEffort||null,attachment_ids:attachments.map(a=>a.id),queue:!!opts.queue&&busy,steer:!!opts.steer&&busy,team:teamMode&&activeModelId!==ADAPTIVE,context:chips});
    setSessionId(current.id);setNewSession(false);localStorage.setItem(`frontier.session.${project.id}`,current.id);
    setInput('');setAttachments([]);setChips([]);follow.current=true;await refresh();
   }catch(e){setError((e as Error).message)}finally{setSending(false)}
@@ -274,6 +280,10 @@ export default function DesktopWorkspace(){
       {agentProviders.filter(provider=>agents.some(a=>a.provider===provider)).map(provider=>
        <optgroup key={provider} label={providerNames[provider]}>{agents.filter(a=>a.provider===provider).map(a=><option key={a.id} value={a.id} disabled={a.online===false||(a.provider==='deepseek_harness'&&(mode!=='auto'||teamMode))}>{a.name}{a.online===false?' · offline':a.provider==='deepseek_harness'?' · Full auto only':''}</option>)}</optgroup>)}
      </select>
+     {(activeModelId===ADAPTIVE||effortLevels.length>0)&&<select aria-label="Reasoning effort" value={activeEffort} disabled={activeModelId===ADAPTIVE} onChange={e=>setEffort(e.target.value)} title={activeModelId===ADAPTIVE?'Adaptive runs each agent at its own default effort, or Jev’s read of the turn for Codex.':'How hard the agent thinks on this message.'}>
+      <option value="">{activeModelId===ADAPTIVE?'Effort: by agent':`Effort: ${pickedAgent?.effort||'default'}`}</option>
+      {effortLevels.map(l=><option key={l} value={l}>Effort: {l}</option>)}
+     </select>}
      <select aria-label="What the agent may do" value={mode} onChange={e=>{const next=e.target.value as Mode;setMode(next);if(next!=='auto'&&agents.some(a=>a.id===activeModelId&&a.provider==='deepseek_harness'))setModelId(ADAPTIVE)}} title={modeHints[mode]}>
       {modes.map(m=><option key={m} value={m}>{modeLabels[m]}</option>)}
      </select>

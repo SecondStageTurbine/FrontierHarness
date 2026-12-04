@@ -6,11 +6,13 @@ export const modeHints:Record<Mode,string>={read:'The agent can read the project
 export const agentProviders=['claude_cli','codex_cli','opencode_cli','gemini_cli','deepseek_harness'];
 export const providerNames:Record<string,string>={claude_cli:'Claude',codex_cli:'Codex',opencode_cli:'OpenCode',gemini_cli:'Gemini',deepseek_harness:'DeepSeek Harness',anthropic:'Anthropic',openai:'OpenAI',custom_openai:'OpenAI Compatible',ollama:'Ollama / local',typesafe:'TypeSafe'};
 export const CLI_NAMES:Record<string,string>={claude_cli:'claude',codex_cli:'codex',opencode_cli:'opencode',gemini_cli:'agy',deepseek_harness:'dsh'};
+// The reasoning efforts each tool takes from Frontier (mirrors backend/schemas.py EFFORTS). Others have none.
+export const EFFORTS:Record<string,string[]>={claude_cli:['low','medium','high','xhigh','max'],codex_cli:['low','medium','high','xhigh'],opencode_cli:['minimal','low','medium','high','xhigh','max']};
 export const ADAPTIVE='adaptive';
 export const ADAPTIVE_HINT='Picks the least expensive agent that can do this message, and hands it to a stronger one if that agent fails.';
 // The capability registry, as far as the interface sees it: what a row may say it is good at.
 export const capabilities=['coding','reasoning','planning','debugging','architecture','review','tool_use','repository','instruction_following','speed'] as const;
-export interface Model {id:string; name:string; provider:string; model_name:string; account:string|null; base_url:string|null; input_price:number|null; output_price:number|null; key_hint:string; status:string; latency_ms?:number; capabilities?:Record<string,number>|null; cost_class?:string|null; enabled?:boolean; online?:boolean|null; track?:string; benchmark?:string|null}
+export interface Model {id:string; name:string; provider:string; model_name:string; account:string|null; base_url:string|null; input_price:number|null; output_price:number|null; key_hint:string; status:string; latency_ms?:number; capabilities?:Record<string,number>|null; cost_class?:string|null; effort?:string|null; enabled?:boolean; online?:boolean|null; track?:string; benchmark?:string|null}
 interface Routing {mode:'adaptive'|'manual'; status?:string; effort?:string; classified_by?:string; chosen?:{id:string;name:string;because:string}; requirements?:{task_type:string;complexity:string;risk:string;reason:string}; candidates?:{id:string;name:string;cost_class:string;sufficient:boolean}[]; attempts?:{id:string;name:string;outcome:string}[]; escalations?:number}
 export interface FileChange {id:string; path:string; status:'added'|'modified'|'removed'; before:string|null; after:string|null}
 interface CommandResult {id:string; command:string; started_at:string; finished_at:string|null; status:string; output:string; exit_code:number|null}

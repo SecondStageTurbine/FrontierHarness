@@ -138,7 +138,7 @@ def tool_state(provider, login=None):
         return [Path(login)]
     home = Path.home()
     return {'claude_cli': [home/'.claude', home/'.claude.json'], 'codex_cli': [home/'.codex'],
-            'opencode_cli': [home/'.local'/'share'/'opencode', home/'.config'/'opencode', home/'.cache'/'opencode'],
+            'opencode_cli': [home/'.local'/'share'/'opencode', home/'.config'/'opencode', home/'.cache'/'opencode', home/'.local'/'state'/'opencode'],
             'gemini_cli': [home/'.gemini'], 'deepseek_harness': [home/'.dsh']}.get(provider, [])
 
 

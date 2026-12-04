@@ -467,6 +467,60 @@ async def test_jev_sets_how_hard_codex_thinks_on_the_agent_the_user_picked(tmp_p
     assert argv[argv.index('model_reasoning_effort="low"') - 1] == '-c' and argv.index('model_reasoning_effort="low"') < argv.index('exec')
 
 
+async def turn_at(runner, store, project, session, content, model_id, effort):
+    runner.send('tenant-a', project['id'], session['id'], content, model_id, 'edit', effort=effort)
+    await asyncio.gather(runner.turns[('tenant-a', session['id'])], return_exceptions=True)
+    return store.get('tenant-a', 'sessions', session['id'])
+
+
+@pytest.mark.asyncio
+async def test_the_users_effort_beats_the_agents_default_and_jev(tmp_path, monkeypatch):
+    asked = []
+    class Counting(FakeTypesafeClient):
+        async def post(self, *a, **kw):
+            asked.append(1)
+            return await super().post(*a, **kw)
+    answers = {'task_type': choice('edit_simple'), 'broad_scope': noul(0.1), 'ambiguous': noul(0.1), 'effort': choice('low'),
+               'security_risk': noul(0.1), 'data_risk': noul(0.1), 'money_risk': noul(0.1), 'external_risk': noul(0.1)}
+    monkeypatch.setattr(adaptive.httpx, 'AsyncClient', lambda **kw: Counting(answers))
+    async def respond(config, prompt, mode, root):
+        return AgentResult('done', 10, 5)
+    store, runner, agent, project, session, _ = make(tmp_path, respond)
+    jev = ModelConfig(name='Jev', provider='typesafe', model_name='jev-latest')
+    store.put('tenant-a', 'models', {'id': 'jev', **jev.model_dump(exclude={'api_key'}), 'encrypted_key': store.encrypt('sk-test'), 'key_hint': '', 'status': 'connected'})
+    with store.db() as db:
+        value = json.loads(db.execute("SELECT data FROM tenants WHERE id='tenant-a'").fetchone()[0])
+        db.execute("UPDATE tenants SET data=? WHERE id='tenant-a'", (json.dumps({**value, 'router_model_id': 'jev'}),))
+    session = await turn_at(runner, store, project, session, 'Rename the button label.', 'codex', 'xhigh')
+    assert agent.calls[-1]['extras']['effort'] == 'xhigh' and session['messages'][-1]['routing']['effort'] == 'xhigh'
+    assert not asked  # The user chose, so Jev was never asked.
+    claude = store.get('tenant-a', 'models', 'claude')
+    store.put('tenant-a', 'models', {**claude, 'effort': 'high'})
+    session = await turn_at(runner, store, project, session, 'Rename it back.', 'claude', None)
+    assert agent.calls[-1]['extras']['effort'] == 'high'  # The agent's default.
+    session = await turn_at(runner, store, project, session, 'And again.', 'claude', 'max')
+    assert agent.calls[-1]['extras']['effort'] == 'max' and session['messages'][-1]['effort'] == 'max'
+    session = await turn_at(runner, store, project, session, 'Once more.', 'codex', 'max')
+    assert agent.calls[-1]['extras']['effort'] == 'low' and asked  # Codex takes no max: dropped, and Jev's read applies.
+
+
+def test_each_tool_gets_effort_in_its_own_spelling(tmp_path):
+    from backend.agent import turn_effort
+    from backend.broker import agent_argv
+    argv = agent_argv('claude_cli', ['claude'], 'opus', 'edit', tmp_path, tmp_path/'f', {'effort': 'xhigh'})
+    assert argv[argv.index('--effort') + 1] == 'xhigh'
+    assert '--effort' not in agent_argv('claude_cli', ['claude'], 'opus', 'edit', tmp_path, tmp_path/'f', {})
+    argv = agent_argv('opencode_cli', ['opencode'], 'x/y', 'edit', tmp_path, tmp_path/'f', {'effort': 'max'})
+    assert argv[argv.index('--variant') + 1] == 'max'
+    assert turn_effort({'provider': 'gemini_cli', 'effort': 'high'}, 'high') is None  # Antigravity names it in the model.
+    assert turn_effort({'provider': 'claude_cli'}, None, 'low') is None  # Jev never sets Claude's effort.
+    with pytest.raises(ValueError, match='low, medium, high, xhigh'):
+        ModelConfig(name='C', provider='codex_cli', model_name='gpt-6-sol', effort='max')
+    with pytest.raises(ValueError, match='no effort setting'):
+        ModelConfig(name='G', provider='gemini_cli', model_name='gemini-3.8-flash', effort='high')
+    assert ModelConfig(name='C', provider='claude_cli', model_name='opus', effort='xhigh').effort == 'xhigh'
+
+
 def test_a_benchmark_price_never_makes_an_agent_cheaper_and_low_effort_eases_the_need():
     from backend.adaptive import profile, choose, TaskRequirements, TASK_BASE
     row = lambda name: {'id': name, 'name': name, 'provider': 'codex_cli', 'model_name': name}

@@ -13,6 +13,18 @@ class StrictModel(BaseModel):
 # DeepSeek Harness may use an API-billed model inside its profile, unlike the subscription logins.
 SUBSCRIPTION_PROVIDERS = ('claude_cli', 'codex_cli', 'opencode_cli', 'gemini_cli')
 AGENT_PROVIDERS = (*SUBSCRIPTION_PROVIDERS, 'deepseek_harness')
+# The reasoning efforts each tool takes from Frontier: Claude's --effort, Codex's model_reasoning_effort,
+# OpenCode's --variant. Antigravity names its effort in the model ("…-high"); DeepSeek Harness takes none.
+EFFORTS = {
+    'claude_cli': ('low', 'medium', 'high', 'xhigh', 'max'),
+    'codex_cli': ('low', 'medium', 'high', 'xhigh'),
+    'opencode_cli': ('minimal', 'low', 'medium', 'high', 'xhigh', 'max'),
+}
+Effort = Literal['minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+
+def valid_effort(provider, effort):
+    """The effort if this provider takes it, else None: a level a tool would refuse is never sent."""
+    return effort if effort and effort in EFFORTS.get(provider, ()) else None
 
 class ModelConfig(StrictModel):
     name: str = Field(min_length=1, max_length=100)
@@ -31,6 +43,8 @@ class ModelConfig(StrictModel):
     # agent is a row plus, at most, these numbers, and the router never names a provider.
     capabilities: dict[str, int] | None = None
     cost_class: Literal['free', 'low', 'medium', 'high', 'premium'] | None = None
+    # How hard this agent thinks by default; a message may choose another. Empty keeps the tool's own setting.
+    effort: Effort | None = None
     enabled: bool = True
 
     @model_validator(mode='after')
@@ -52,6 +66,10 @@ class ModelConfig(StrictModel):
                 self.input_price = self.output_price = 0.0
         elif self.account:
             raise ValueError('Only a subscription login has a named account.')
+        if self.effort and not valid_effort(self.provider, self.effort):
+            levels = EFFORTS.get(self.provider)
+            raise ValueError(f'This agent takes {", ".join(levels)} as its effort.' if levels else
+                             'This agent has no effort setting in Frontier.' + (' Name the effort in the model, such as gemini-3.8-flash-high.' if self.provider == 'gemini_cli' else ''))
         if self.capabilities:
             from .adaptive import CAPABILITIES
             if any(k not in CAPABILITIES for k in self.capabilities) or any(not 0 <= v <= 10 for v in self.capabilities.values()):
@@ -215,6 +233,8 @@ class InstructionInput(StrictModel):
     content: str = Field(min_length=2, max_length=40000)
     model_id: str = Field(min_length=1)
     mode: Mode = 'edit'
+    # This message's reasoning effort, over the agent's default; empty keeps the default.
+    effort: Effort | None = None
     # Attachments named here are written into the project before the turn so the agent can read them.
     attachment_ids: list[str] = Field(default_factory=list, max_length=100)
     # While a turn is running: queue waits for it to finish; steer stops it and sends this instead.

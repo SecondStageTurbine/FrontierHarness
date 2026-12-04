@@ -713,7 +713,7 @@ def install_desktop_routes(app,store,runner,user,scoped,create_session):
                     return handed
             await runner.cancel(tenant_id,session_id)
         chips=[{'kind':c.kind,'path':c.path,'start':c.start,'end':c.end,'label':c.label or c.path or c.kind} for c in payload.context]
-        return runner.send(tenant_id,project_id,session_id,content,payload.model_id,payload.mode,queue=payload.queue,team=payload.team,context=chips)
+        return runner.send(tenant_id,project_id,session_id,content,payload.model_id,payload.mode,queue=payload.queue,team=payload.team,context=chips,effort=payload.effort)
 
     @app.post('/api/t/{tenant_id}/projects/{project_id}/sessions/{session_id}/messages/{message_id}/rewind')
     async def rewind(tenant_id:str,project_id:str,session_id:str,message_id:str,payload:RewindInput,request:Request):
