@@ -56,7 +56,10 @@ with tempfile.TemporaryDirectory(prefix='frontier-package-') as directory:
                         if client.get('/api/health').status_code==200:break
                     except httpx.RequestError:pass
                     time.sleep(.25)
-                else:raise AssertionError('Packaged backend failed to become healthy.')
+                else:
+                    # Still running but never listening: what it printed is the only clue to why.
+                    log.flush()
+                    raise AssertionError('Packaged backend failed to become healthy. Its output:\n'+(cwd/'backend.log').read_text(encoding='utf-8',errors='replace')[-6000:])
                 assert client.get('/api/tenants').status_code==401
                 assert client.get('/desktop/bootstrap',params={'ticket':ticket}).status_code==303
                 tenants=client.get('/api/tenants').json();tenant=tenants[0]['id']
