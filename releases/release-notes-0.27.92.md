@@ -1,0 +1,5 @@
+## Frontier 0.27.92
+
+- **Choose how hard an agent thinks.** Claude, Codex and OpenCode agents have a **Default effort** in Settings → Agents & providers, and an **Effort** menu beside the agent picker overrides it for the messages you send. Each reply shows the effort it ran at. Codex still takes Jev's read of the turn when you leave effort at its default. Adaptive turns use each agent's default.
+- **OpenCode 2.** Frontier runs the new OpenCode 2 (from `npm install -g @opencode/cli` or OpenCode's own installer) as well as 1.x, and uses the newer one when both are installed. The tool's version row now checks `@opencode/cli`, and a natively installed OpenCode updates itself from the Update button. OpenCode's `opencode.jsonc` settings are now read too.
+- **Stop works before the agent starts.** Pressing Stop while a turn was still preparing (setting up the browser or recording the folder) left the message running until Frontier restarted. It now stops at once and the conversation can take the next message.
