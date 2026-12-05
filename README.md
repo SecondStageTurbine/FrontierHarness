@@ -182,7 +182,7 @@ The panels can put typed references beside your next message instead of pasted t
 
 ### Project settings
 
-Right-click a project for **Project settings**: the default agent and posture for new sessions; a **setup command** to run in every new worktree and the ignored files, such as `.env`, to **copy into worktrees** so a fresh branch runs at once; the **dev server command** the Preview panel starts, stops and restarts, with its output and a way to free a stuck port; whether `.env` files are kept away from Claude under every posture; the **project memory** every agent is given; how long a turn may run (at least 90 minutes, up to 8 hours); the **sandbox** described below; and a one-time **import** of the conversations Claude Code and Codex kept about this folder.
+Right-click a project for **Project settings**: the default agent and posture for new sessions; a **setup command** to run in every new worktree and the ignored files, such as `.env`, to **copy into worktrees** so a fresh branch runs at once; the **dev server command** the Preview panel starts, stops and restarts, with its output and a way to free a stuck port; whether `.env` files are kept away from Claude under every posture; the **project memory** every agent is given; how long a turn may run (8 hours by default, 90 minutes at least); the **sandbox** described below; and a one-time **import** of the conversations Claude Code and Codex kept about this folder.
 
 ### Sessions, notifications, the tray
 
@@ -289,7 +289,7 @@ Frontier is also an MCP server. **Settings → MCP & Skills → Use Frontier fro
 - One turn at a time per conversation. A second backend on the same data folder says so and exits. A turn interrupted by a restart is closed out, never replayed: its subprocess died with the application, and whatever it had already written to the folder is still there.
 - The Terminal panel in the desktop app is your own shell, running as you with no restriction beyond your account's. In a browser it falls back to a bounded project check runner: Python pytest, unittest, compileall, and npm test/build/test/lint/typecheck, with a 120-second timeout and no shell operators. Both are separate from the commands an agent runs through its own tool.
 - The approval, question and task-board tools speak to the backend over loopback with a token minted for that one turn; a webhook's secret is its only credential; remote access is plain HTTP behind the user's password or a one-time pairing link; another paired machine is reached with a session kept encrypted here; push notifications carry only what the settings allow to a topic only you know.
-- File views are bounded: up to 2,000 tree entries, UTF-8 text under 300 KB, and text-based PDFs up to 5 MB and 100 pages, read as extracted text. A turn may run for 90 minutes before it is stopped; Project settings can raise that for a project, up to 8 hours.
+- File views are bounded: up to 2,000 tree entries, UTF-8 text under 300 KB, and text-based PDFs up to 5 MB and 100 pages, read as extracted text. A turn may run for 8 hours before it is stopped; Project settings can lower that for a project, to as little as 90 minutes.
 
 Native application state lives under `%LOCALAPPDATA%\dev.frontier.harness`. Managed project folders and worktrees are stored in the adjacent `Frontier Projects` and `Frontier Worktrees` directories, segregated by workspace. Back up the database and `secret.key` together. Deleting workspace records does not delete project folders.
 

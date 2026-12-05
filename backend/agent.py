@@ -45,6 +45,7 @@ TRANSCRIPT_LIMIT = 120_000
 AUTO_COMPACT_RATIO = .8
 # The shortest time an agent gets for one turn, in any project. Engine builds and test gates run long.
 MIN_TURN_MINUTES = 90
+DEFAULT_TURN_MINUTES = 480
 # Recording the folder before a turn should take seconds; longer is logged, because the agent has not started yet.
 SLOW_PREPARE_SECONDS = 30
 # How many turns a session's ledger keeps; older records fall off the front.
@@ -147,7 +148,7 @@ def agent_browser_env(project, session_id):
     env = {'AGENT_BROWSER_SESSION': agent_browser_session(session_id), 'AGENT_BROWSER_SCREENSHOT_DIR': str(Path(project['root'])/'.frontier'/'browser'),
            'AGENT_BROWSER_EXECUTABLE_PATH': installed_browser(project.get('agent_browser_channel') or ('msedge' if os.name == 'nt' else 'chrome')) or '',
            # Its default of an hour could end the daemon during a long turn, and a daemon started through MCP hangs (below).
-           'AGENT_BROWSER_IDLE_TIMEOUT_MS': str(max(MIN_TURN_MINUTES, int(project.get('turn_minutes') or 0)) * 60000)}
+           'AGENT_BROWSER_IDLE_TIMEOUT_MS': str(max(MIN_TURN_MINUTES, int(project.get('turn_minutes') or DEFAULT_TURN_MINUTES)) * 60000)}
     return {**env, 'AGENT_BROWSER_HEADED': 'true'} if project.get('agent_browser_visible') else env
 
 
@@ -1151,8 +1152,8 @@ class AgentRunner:
             if session.get('team_parent'):
                 extras['worker'] = True  # Held to WORKER_FLOOR: no pushing, publishing or messaging out.
             extras['live'] = self.watch(tenant_id, session_id, message.get('model_name'))
-            # Every project gets at least 90 minutes; a project may ask for more, never less.
-            extras['timeout'] = max(MIN_TURN_MINUTES, int(project.get('turn_minutes') or 0)) * 60
+            # 8 hours unless the project sets its own limit; never under 90 minutes.
+            extras['timeout'] = max(MIN_TURN_MINUTES, int(project.get('turn_minutes') or DEFAULT_TURN_MINUTES)) * 60
             rules = (self.store.tenant_internal(tenant_id) or {}).get('rules')
             memory = project.get('memory')
             environment = ' '.join(filter(None, [(self.files.python_env(root) or {}).get('note'), browser_note(project, root, session_id)])) or None
