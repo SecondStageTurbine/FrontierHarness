@@ -361,6 +361,11 @@ def test_the_live_view_route_returns_new_lines_and_a_workers_lines_reach_its_tea
         assert [l['text'] for l in c.get(f'/api/t/{t}/projects/{project["id"]}/sessions/{worker["id"]}/live?since=1').json()['lines']] == ['3 passed']
         team = c.get(f'/api/t/{t}/projects/{project["id"]}/sessions/{parent["id"]}/live').json()
         assert [l['text'] for l in team['lines']] == ['[Write A] ▸ bash: npm test', '[Write A] 3 passed']
+        # Past the 600 lines kept, a viewer that has seen 600 still gets the lines after them.
+        for i in range(610):
+            feed(f'step {i}')
+        late = c.get(f'/api/t/{t}/projects/{project["id"]}/sessions/{worker["id"]}/live?since=602').json()
+        assert late['total'] == 612 and [l['text'] for l in late['lines']] == [f'step {i}' for i in range(600, 610)]
 
 
 def test_a_chat_needs_no_project_and_its_agent_is_told_so(tmp_path):

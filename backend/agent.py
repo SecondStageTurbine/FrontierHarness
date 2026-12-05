@@ -587,6 +587,8 @@ class AgentRunner:
     def say(self, tenant_id, session_id, text):
         view = self.live.setdefault((tenant_id, session_id), {'agent': None, 'started': now(), 'lines': deque(maxlen=600)})
         view['lines'].append({'at': now(), 'text': text})
+        # Counted past the 600 kept, so a viewer asking for what is new still gets it once the oldest lines drop off.
+        view['count'] = view.get('count', 0) + 1
 
     def protections(self, tenant_id, project_id):
         """The project's own limits, for agent calls outside a conversation turn (commit messages, pull requests,

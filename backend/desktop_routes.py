@@ -685,7 +685,9 @@ def install_desktop_routes(app,store,runner,user,scoped,create_session):
         get_session(tenant_id,project_id,session_id)
         view=runner.live.get((tenant_id,session_id)) or {}
         lines=list(view.get('lines') or [])
-        return {'running':runner.busy(tenant_id,session_id),'agent':view.get('agent'),'started':view.get('started'),'total':len(lines),'lines':lines[since:] if since<=len(lines) else lines}
+        # `total` counts every line ever said, not the 600 kept, or a long turn's view would stop at 600.
+        total=view.get('count',len(lines));fresh=total-since
+        return {'running':runner.busy(tenant_id,session_id),'agent':view.get('agent'),'started':view.get('started'),'total':total,'lines':lines if fresh<0 or fresh>=len(lines) else lines[len(lines)-fresh:]}
 
     @app.post('/api/t/{tenant_id}/projects/{project_id}/sessions/{session_id}/team/continue')
     async def continue_team(tenant_id:str,project_id:str,session_id:str,request:Request):
