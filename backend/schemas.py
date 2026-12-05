@@ -220,13 +220,13 @@ class CatchupInput(StrictModel):
     summarize: bool = False
 
 class ImportInput(StrictModel):
-    sources: list[Literal['claude', 'codex']] = Field(default_factory=lambda: ['claude', 'codex'], min_length=1)
+    sources: list[Literal['claude', 'codex', 'opencode']] = Field(default_factory=lambda: ['claude', 'codex', 'opencode'], min_length=1)
 
 class HistoryImportInput(StrictModel):
     roots: list[str] = Field(min_length=1, max_length=50)
 
 class ResumeCliInput(StrictModel):
-    source: Literal['claude', 'codex', 'claude_chat']
+    source: Literal['claude', 'codex', 'opencode', 'claude_chat']
     key: str = Field(min_length=1, max_length=200)
 
 class InstructionInput(StrictModel):

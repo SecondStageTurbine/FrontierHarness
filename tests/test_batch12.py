@@ -374,6 +374,39 @@ def test_claude_and_codex_histories_become_sessions_once(tmp_path, monkeypatch):
     assert 'gemini_cli' not in maintenance.PACKAGES  # The Antigravity CLI updates itself; it is not an npm package.
 
 
+def test_opencode_conversations_are_imported_once_and_its_own_turns_are_not(tmp_path, monkeypatch):
+    import sqlite3
+    home = tmp_path/'home'; home.mkdir()
+    monkeypatch.setattr(Path, 'home', classmethod(lambda cls: home))
+    monkeypatch.delenv('XDG_DATA_HOME', raising=False)
+    root = tmp_path/'proj'; root.mkdir()
+    db_file = home/'.local'/'share'/'opencode'/'opencode.db'; db_file.parent.mkdir(parents=True)
+    db = sqlite3.connect(db_file)
+    db.executescript("""CREATE TABLE session (id text, parent_id text, directory text, title text, time_created integer, time_updated integer, time_archived integer);
+        CREATE TABLE message (id text, session_id text, time_created integer, data text);
+        CREATE TABLE part (id text, message_id text, session_id text, time_created integer, data text);""")
+    def say(sid, mid, at, role, *parts):
+        db.execute('INSERT INTO message VALUES (?,?,?,?)', (mid, sid, at, json.dumps({'role': role})))
+        for i, part in enumerate(parts):
+            db.execute('INSERT INTO part VALUES (?,?,?,?,?)', (f'{mid}-{i}', mid, sid, at + i, json.dumps(part)))
+    for sid, parent in (('ses_mine', None), ('ses_sub', 'ses_mine'), ('ses_frontier', None)):
+        db.execute('INSERT INTO session VALUES (?,?,?,?,?,?,NULL)', (sid, parent, root.as_posix(), 'Tidy the parser', 1796441436000, 1796441436000))
+        say(sid, f'{sid}-1', 1796441436000, 'user', {'type': 'text', 'text': 'Tidy the parser.'})
+        say(sid, f'{sid}-2', 1796441437000, 'assistant', {'type': 'reasoning', 'text': 'hmm'}, {'type': 'tool', 'tool': 'bash'})
+        say(sid, f'{sid}-3', 1796441438000, 'assistant', {'type': 'text', 'text': 'Tidied it.'})
+    db.commit(); db.close()
+    store = setup_store(tmp_path/'state')
+    project = store.put('tenant-a', 'projects', {'id': 'p1', 'name': 'P', 'root': str(root), 'created_at': '2026-01-01T00:00:00Z'})
+    # A conversation one of Frontier's own OpenCode turns made is already a session here.
+    store.put('tenant-a', 'sessions', {'id': 's0', 'project_id': 'p1', 'name': 'x', 'messages': [], 'native': {'provider': 'opencode_cli', 'id': 'ses_frontier', 'upto': 2}})
+    imported = maintenance.import_history(store, 'tenant-a', project)
+    assert [(i['source'], i['name'], i['messages']) for i in imported] == [('opencode', 'Tidy the parser', 2)]
+    session = next(s for s in store.list('tenant-a', 'sessions') if s.get('imported_from') == 'opencode')
+    assert session['messages'][1]['content'] == 'Tidied it.' and session['native'] == {'provider': 'opencode_cli', 'id': 'ses_mine', 'upto': 2}
+    assert maintenance.import_history(store, 'tenant-a', project) == []
+    assert [r['key'] for r in maintenance.cli_conversations(store, 'tenant-a', project)] == ['ses_mine']
+
+
 # ── Attachments: files on disk, many of them ──
 
 def test_binary_attachments_are_kept_as_files_and_copied_into_the_project(tmp_path):

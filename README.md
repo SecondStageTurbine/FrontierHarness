@@ -27,7 +27,7 @@ looked like before and after so any turn can be reverted.
 | **Adaptive routing** | Pick Adaptive and each message goes to the least expensive agent whose capability profile covers it. When it struggles, a stronger agent re-plans read only and the cheap one tries again with the plan; a second struggle hands the turn up. Turn on project checks and a change that breaks the project's tests counts as a struggle. |
 | **Three postures, approval and question cards** | Read only, Edit files, Full auto, translated into each tool's own flags. Claude asks before running a command, and asks you a question instead of guessing; cards in the conversation answer both. |
 | **Team mode** | A lead plans the work as tasks, Frontier hands each to the agent whose profile fits, workers run in parallel worktrees, their changes are folded back, and the lead reviews and replies. |
-| **Resume from the command line** | Pick up a conversation you started in Claude Code or Codex; the same tool continues its own session with its full memory, and any other agent continues from the transcript. |
+| **Resume from the command line** | Pick up a conversation you started in Claude Code, Codex or OpenCode; the same tool continues its own session with its full memory, and any other agent continues from the transcript. |
 | **Agents that use a browser** | Turn it on per project and every turn gets a real browser: a fresh one to test the page it changed, or your own Chrome or Edge with your tabs and sign-ins. It clicks through, reads the console and takes screenshots, which appear in the Preview panel. |
 
 **Working on a project**
@@ -182,7 +182,7 @@ The panels can put typed references beside your next message instead of pasted t
 
 ### Project settings
 
-Right-click a project for **Project settings**: the default agent and posture for new sessions; a **setup command** to run in every new worktree and the ignored files, such as `.env`, to **copy into worktrees** so a fresh branch runs at once; the **dev server command** the Preview panel starts, stops and restarts, with its output and a way to free a stuck port; whether `.env` files are kept away from Claude under every posture; the **project memory** every agent is given; how long a turn may run (8 hours by default, 90 minutes at least); the **sandbox** described below; and a one-time **import** of the conversations Claude Code and Codex kept about this folder.
+Right-click a project for **Project settings**: the default agent and posture for new sessions; a **setup command** to run in every new worktree and the ignored files, such as `.env`, to **copy into worktrees** so a fresh branch runs at once; the **dev server command** the Preview panel starts, stops and restarts, with its output and a way to free a stuck port; whether `.env` files are kept away from Claude under every posture; the **project memory** every agent is given; how long a turn may run (8 hours by default, 90 minutes at least); the **sandbox** described below; and a one-time **import** of the conversations Claude Code, Codex and OpenCode kept about this folder.
 
 ### Sessions, notifications, the tray
 

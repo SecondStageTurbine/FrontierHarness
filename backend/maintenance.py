@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import zipfile
 from functools import lru_cache
 from io import BytesIO
@@ -193,9 +194,69 @@ def read_codex(root):
     return found
 
 
-def import_history(store, tenant_id, project, sources=('claude', 'codex')):
+def opencode_db():
+    """OpenCode keeps every conversation in one SQLite file under its data folder."""
+    return Path(os.environ.get('XDG_DATA_HOME') or Path.home()/'.local'/'share')/'opencode'/'opencode.db'
+
+
+def stamp_of(ms):
+    from datetime import datetime, timezone
+    return datetime.fromtimestamp(ms/1000, timezone.utc).isoformat() if ms else now()
+
+
+def read_opencode(root):
+    """OpenCode's top-level conversations in this folder (subagent sessions have a parent and are skipped)."""
+    file = opencode_db()
+    if not file.is_file():
+        return []
+    wanted = str(Path(root).resolve()).lower()
+    try:
+        db = sqlite3.connect(f'{file.as_uri()}?mode=ro', uri=True)
+    except sqlite3.Error:
+        return []
+    found = []
+    try:
+        sessions = db.execute('SELECT id, directory, title, time_created FROM session WHERE parent_id IS NULL AND time_archived IS NULL ORDER BY time_updated').fetchall()
+        for sid, directory, title, created in sessions:
+            if str(Path(directory or '').resolve()).lower() != wanted:
+                continue
+            texts = {}
+            for message_id, data in db.execute('SELECT message_id, data FROM part WHERE session_id = ? ORDER BY time_created', (sid,)):
+                part = json.loads(data)
+                if part.get('type') == 'text' and not part.get('synthetic') and part.get('text', '').strip():
+                    texts.setdefault(message_id, []).append(part['text'].strip())
+            messages = []
+            for message_id, data, at in db.execute('SELECT id, data, time_created FROM message WHERE session_id = ? ORDER BY time_created', (sid,)):
+                role = json.loads(data).get('role')
+                text = '\n\n'.join(texts.get(message_id, []))
+                if role not in ('user', 'assistant') or not text:
+                    continue
+                if messages and messages[-1]['role'] == role:
+                    messages[-1]['content'] = (messages[-1]['content'] + '\n\n' + text)[:40000]  # One reply spans many steps.
+                    continue
+                stamp = stamp_of(at)
+                messages.append({'id': uid(), 'role': role, 'content': text[:40000], 'created_at': stamp,
+                                 **({'status': 'complete', 'finished_at': stamp, 'model_name': 'OpenCode (imported)', 'provider': 'opencode_cli', 'changes': []} if role == 'assistant' else {})})
+            if any(m['role'] == 'user' for m in messages) and any(m['role'] == 'assistant' for m in messages):
+                found.append({'source': 'opencode', 'key': sid, 'name': (title or next(m['content'] for m in messages if m['role'] == 'user').splitlines()[0])[:80],
+                              'messages': messages, 'created_at': stamp_of(created)})
+    except (sqlite3.Error, json.JSONDecodeError):
+        return found  # A database from a newer OpenCode that reads differently: keep what was read.
+    finally:
+        db.close()
+    return found
+
+
+def own_sessions(store, tenant_id):
+    """Tool sessions Frontier's own turns made or imported: listing them again would duplicate a conversation."""
+    rows = store.list(tenant_id, 'sessions')
+    return {s['imported_key'] for s in rows if s.get('imported_key')} | {f'{source}:{s["native"]["id"]}' for s in rows if s.get('native')
+                                                                       for source, provider in PROVIDER_OF.items() if provider == s['native'].get('provider')}
+
+
+def import_history(store, tenant_id, project, sources=('claude', 'codex', 'opencode')):
     """Conversations the tools kept about this folder become sessions here, once each."""
-    existing = {s.get('imported_key') for s in store.list(tenant_id, 'sessions') if s.get('imported_key')}
+    existing = own_sessions(store, tenant_id)
     imported = []
     for source in sources:
         for item in READERS[source](project['root']):
@@ -206,7 +267,8 @@ def import_history(store, tenant_id, project, sources=('claude', 'codex')):
     return imported
 
 
-READERS = {'claude': read_claude, 'codex': read_codex}
+READERS = {'claude': read_claude, 'codex': read_codex, 'opencode': read_opencode}
+PROVIDER_OF = {'claude': 'claude_cli', 'codex': 'codex_cli', 'opencode': 'opencode_cli'}
 
 
 # ── Claude Chat (claude.ai) ──
@@ -294,7 +356,7 @@ def native_of(source, key, count):
     A Claude Chat conversation has no local session to resume, so every agent replays it."""
     if source == 'claude_chat':
         return None
-    return {'provider': 'claude_cli' if source == 'claude' else 'codex_cli', 'id': key, 'upto': count}
+    return {'provider': PROVIDER_OF[source], 'id': key, 'upto': count}
 
 
 def import_item(store, tenant_id, project, source, item):
@@ -306,10 +368,11 @@ def import_item(store, tenant_id, project, source, item):
 
 
 def cli_conversations(store, tenant_id, project):
-    """Recent Claude and Codex conversations about this folder, newest first, for the resume picker."""
+    """Recent Claude, Codex and OpenCode conversations about this folder, newest first, for the resume picker."""
     imported = {s['imported_key']: s['id'] for s in store.list(tenant_id, 'sessions') if s.get('imported_key') and s.get('project_id') == project['id']}
+    own = own_sessions(store, tenant_id) - set(imported)
     rows = []
-    found = [(source, item) for source, reader in READERS.items() for item in reader(project['root'])]
+    found = [(source, item) for source, reader in READERS.items() for item in reader(project['root']) if f'{source}:{item["key"]}' not in own]
     found += [('claude_chat', item) for item in read_chat_export(store, tenant_id)]
     for source, item in found:
         first = next(m['content'] for m in item['messages'] if m['role'] == 'user')
