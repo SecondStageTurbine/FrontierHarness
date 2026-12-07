@@ -159,6 +159,11 @@ def create_app(directory=None, broker=None):
     async def bad_value(request, exc):
         return JSONResponse({'detail':str(exc)},status_code=422)
 
+    @app.exception_handler(FileNotFoundError)
+    async def missing_file(request, exc):
+        # Frontier's own (no filename) say what to do, such as reconnect the drive; an OS one would name a path.
+        return JSONResponse({'detail':str(exc) if exc.filename is None else 'A file or folder this needs is missing.'},status_code=409)
+
     @app.exception_handler(ProviderError)
     async def provider_error(request, exc):
         return JSONResponse({'detail':str(exc)},status_code=502)

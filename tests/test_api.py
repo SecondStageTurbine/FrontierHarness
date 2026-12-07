@@ -72,6 +72,15 @@ def test_foreign_ids_blocked_across_endpoints(tmp_path):
         assert c.delete(f'/api/t/{b}/models/{m}').status_code==403
         assert c.post(f'/api/t/{b}/models/{first}/signin').status_code==403
 
+def test_a_missing_project_folder_is_explained_not_a_bare_500(tmp_path):
+    with TestClient(create_app(str(tmp_path/'state'),ScriptedAgent())) as c:
+        t=setup(c);a=agent(c,t);root=tmp_path/'work';root.mkdir()
+        p=c.post(f'/api/t/{t}/projects',json={'name':'P','root':str(root)}).json()
+        s=c.post(f'/api/t/{t}/projects/{p["id"]}/sessions',json={}).json()
+        root.rmdir()
+        r=c.post(f'/api/t/{t}/projects/{p["id"]}/sessions/{s["id"]}/instructions',json={'content':'hi','model_id':a,'mode':'read'})
+        assert r.status_code==409 and 'Reconnect the drive' in r.json()['detail']
+
 def test_a_conversation_streams_its_turn_and_stays_inside_its_workspace(tmp_path):
     with TestClient(create_app(str(tmp_path/'state'),ScriptedAgent())) as c:
         t=setup(c);a=agent(c,t);root=tmp_path/'work';root.mkdir()
