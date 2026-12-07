@@ -1,6 +1,6 @@
 {
   "executable": "frontier-backend-x86_64-pc-windows-msvc.exe",
-  "executable_sha256": "36f203a2c5109d7f03ceab1c3e32fdc1f068bb3ac9e8ffdb1fb30c05d155b3f7",
+  "executable_sha256": "808001d6adc998a1f9b2a77e25d669edd79c74a488966600c7b0c39c40e27104",
   "no_system_python_or_node_on_path": true,
   "checks": [
     {
