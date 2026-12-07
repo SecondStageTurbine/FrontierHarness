@@ -50,3 +50,26 @@ test('a project row folds its sessions open underneath and starts a new session 
  await page.getByRole('menuitem',{name:'Unpin'}).click();
  await expect(row(last).getByLabel('Pinned')).toHaveCount(0);
 });
+
+test('runs of one automation fold under its first run instead of filling the sidebar',async({page})=>{
+ const request=page.request;
+ const owner={username:'desktop-tester',password:'desktop-test-password-2026'};
+ await request.post('/api/auth/setup',{data:owner});
+ expect((await request.post('/api/auth/login',{data:owner})).ok()).toBeTruthy();
+ const t=(await (await request.get('/api/tenants')).json())[0]?.id??(await (await request.post('/api/tenants',{data:{name:'Sidebar workspace'}})).json()).id;
+ const m=await (await request.post(`/api/t/${t}/models`,{data:{name:'Claude',provider:'claude_cli',model_name:'sonnet'}})).json();
+ const p=await (await request.post(`/api/t/${t}/projects`,{data:{name:'Gamma'}})).json();
+ await request.post(`/api/t/${t}/projects/${p.id}/sessions`,{data:{name:'Gamma work'}});
+ const ar=await request.post(`/api/t/${t}/automations`,{data:{name:'Hourly check',project_id:p.id,prompt:'check things',model_id:m.id,mode:"read"}});const auto=await ar.json();
+ for(let i=0;i<3;i++)expect((await request.post(`/api/t/${t}/automations/${auto.id}/run`)).ok()).toBeTruthy();
+ await page.goto('/');
+ await page.locator('.project-row',{hasText:'Gamma'}).locator('.project-main').click();
+ const list=page.locator('.project-row:has-text("Gamma") + .project-sessions .session-list');
+ await expect(list.locator('>button',{hasText:'Hourly check'})).toHaveCount(1);
+ await list.getByRole('button',{name:'Show 2 later runs'}).click();
+ await expect(list.locator('>button.run-nested')).toHaveCount(2);
+ await page.locator('.project-sidebar').screenshot({path:'test-results/sidebar-runs.png'});
+ await list.getByRole('button',{name:'Hide 2 later runs'}).click();
+ await expect(list.locator('>button',{hasText:'Hourly check'})).toHaveCount(1);
+ await expect(list).toContainText('Gamma work');
+});
