@@ -356,6 +356,9 @@ def follow_through(session):
 
 
 async def step(store, runner, tenant_id, session, client, headers):
+    # A tick lists every session first, then waits on Slack for each in turn, so the copy it hands in can be minutes
+    # old. Saving that copy wiped a finished turn and the next one's message, leaving Slack waiting on a turn forever.
+    session = store.get(tenant_id, 'sessions', session['id'])
     listen = session['slack']
     if not listen.get('pending') and listen.get('follow'):
         listen['pending'] = follow_through(session)
@@ -395,6 +398,8 @@ async def step(store, runner, tenant_id, session, client, headers):
     if runner.busy(tenant_id, session['id']):
         return await during(store, runner, tenant_id, session, client, headers)
     fresh = await fresh_messages(client, headers, listen)
+    session = store.get(tenant_id, 'sessions', session['id'])  # Read again after waiting on Slack, before saving.
+    listen = session['slack']
     if not fresh:
         if listen.get('error'):
             listen['error'] = None
@@ -406,6 +411,8 @@ async def step(store, runner, tenant_id, session, client, headers):
     listen.pop('midturn', None)
     store.put(tenant_id, 'sessions', session)  # Moved past it first, so a message that cannot start is never retried every tick.
     await react(client, headers, listen, message)
+    session = store.get(tenant_id, 'sessions', session['id'])
+    listen = session['slack']
     agents = runner.agents(tenant_id)
     assignment = routed_assignment(message['text'], agents)
     handoff = None if assignment else requested_handoff(message['text'], agents)

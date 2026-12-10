@@ -56,7 +56,8 @@ export function Inspector({tab,onTab,onClose,project,session,filePath,fileLine,o
      <button className="icon-button" title={split?'Single view':'Before and after'} aria-label="Toggle split view" onClick={()=>setSplit(!split)}>{split?<AlignLeft size={15}/>:<SplitSquareHorizontal size={15}/>}</button>
     </div>
     {selected&&<><div className="diff-file-label"><span className={selected.status==='added'?'file-added':'file-modified'}>{selected.status[0].toUpperCase()}</span>{selected.path}<small>{selected.status}</small></div>
-    {split&&selected.before!==null?<div className="split-diff"><div><span>Before</span><CodeView text={selected.before}/></div><div><span>After</span><CodeView text={selected.after||''}/></div></div>
+    {selected.text_dropped?<p className="inspector-empty">Frontier keeps file text for a conversation's last 20 turns only. This turn's files are listed, but not what they held.</p>
+     :split&&selected.before!==null?<div className="split-diff"><div><span>Before</span><CodeView text={selected.before}/></div><div><span>After</span><CodeView text={selected.after||''}/></div></div>
      :<CodeView text={selected.after??selected.before??''}/>}</>}
    </>)}
    {tab==='Preview'&&<Preview projectId={project.id} sessionId={session?.worktree?session.id:undefined} devCommand={project.dev_command||''} project={project}/>}

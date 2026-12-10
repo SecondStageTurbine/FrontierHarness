@@ -539,6 +539,21 @@ def fingerprint(files, tenant_id, project_id, session_id=None):
     return captured
 
 
+KEEP_CHANGE_TEXT = 20  # Turns per conversation that keep their files' full before and after text.
+
+
+def drop_old_change_text(session):
+    """Every turn records the whole before and after text of each file it changed, inside the conversation's one
+    record. A 600 KB file edited on every turn grew one conversation past 130 MB; every read and save of it then
+    stalled the backend until agents' own Frontier tools timed out. Older turns keep each change's path and status;
+    their revert uses the git checkpoint, which never needed this text."""
+    replies = [m for m in session.get('messages') or [] if m.get('changes')]
+    for message in replies[:-KEEP_CHANGE_TEXT]:
+        for change in message['changes']:
+            if change.get('before') is not None or change.get('after') is not None:
+                change.update(before=None, after=None, text_dropped=True)
+
+
 def changes_between(before, after):
     changes = []
     for path, (digest, text) in sorted(after.items()):
@@ -604,6 +619,8 @@ class AgentRunner:
         """Write back each change's recorded before-text, deleting files the turn added. The fallback when there is no checkpoint."""
         restored = []
         for change in changes:
+            if change.get('text_dropped') and change['status'] != 'added':
+                continue  # Its text went with older turns; writing back '' would blank the file.
             target = self.files.resolve(tenant_id, project_id, change['path'], session_id)
             if change['status'] == 'added':
                 if target.is_file():
@@ -1472,6 +1489,7 @@ class AgentRunner:
                              f'{served["name"]} took over after the previous subscription ran out of usage.', message_id=message_id)
         if ledger is not None:
             session['ledger'] = (session.get('ledger') or [])[-(LEDGER_TURNS-1):] + [turn_record(session, message, ledger)]
+        drop_old_change_text(session)
         session['updated_at'] = now()
         self.store.put(tenant_id, 'sessions', session)
         if status in ('complete', 'failed'):
@@ -1682,6 +1700,8 @@ class AgentRunner:
         else:
             restored = self.undo_changes(tenant_id, project_id, session_id, message.get('changes') or [])
         if not restored:
+            if any(c.get('text_dropped') for c in message.get('changes') or []):
+                raise ValueError(f'Frontier keeps what files held before a turn for the last {KEEP_CHANGE_TEXT} turns only, and this project has no git checkpoint for it.')
             raise ValueError('This turn left no file changes to revert.')
         message['reverted_at'] = now()
         session['updated_at'] = now()

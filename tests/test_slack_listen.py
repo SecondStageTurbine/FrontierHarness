@@ -84,6 +84,32 @@ def test_a_message_becomes_a_turn_and_the_reply_goes_to_its_thread(tmp_path):
     assert len(posted) == before and not store.get('tenant-a', 'sessions', session['id'])['slack'].get('follow')
 
 
+def test_a_stale_copy_from_the_tick_never_overwrites_newer_turns(tmp_path):
+    store = setup_store(tmp_path / 'state');runner = Runner(store)
+    project, session = open_project(store, runner, 'tenant-a', tmp_path)
+    store.put('tenant-a', 'mcp_servers', {'id': 's', 'name': 'slack', 'env': {'SLACK_MCP_XOXC_TOKEN': 'xoxc-1', 'SLACK_MCP_XOXD_TOKEN': 'xoxd-1'}})
+    reply, follow = uid(), uid()
+    session['slack'] = {'channel': 'C1', 'name': 'agent-chat', 'user': 'UME', 'anyone': False, 'model_id': 'adaptive', 'mode': 'edit', 'since': '100.0',
+                        'follow': {'ts': '101.0', 'user': 'UME', 'after': reply}}
+    session['messages'] = [{'id': reply, 'role': 'assistant', 'content': 'Sent.', 'status': 'complete'},
+                           {'id': uid(), 'role': 'user', 'content': 'Do it.', 'auto_continue': True},
+                           {'id': follow, 'role': 'assistant', 'content': '', 'status': 'running'}]
+    stale = store.put('tenant-a', 'sessions', session)
+    # Meanwhile the follow-through finished and the next message started its turn.
+    newer = store.get('tenant-a', 'sessions', session['id'])
+    newer['messages'][-1].update(status='complete', content='Done.')
+    newer['messages'] += [{'id': uid(), 'role': 'user', 'content': 'next'}, {'id': uid(), 'role': 'assistant', 'content': '', 'status': 'running'}]
+    store.put('tenant-a', 'sessions', newer)
+
+    async def tick():
+        headers = slack_listen.credentials(store, 'tenant-a')
+        async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200, json={'ok': True, 'messages': []}))) as client:
+            await slack_listen.step(store, runner, 'tenant-a', stale, client, headers)
+    asyncio.run(tick())
+    saved = store.get('tenant-a', 'sessions', session['id'])['messages']
+    assert len(saved) == 5 and saved[2]['status'] == 'complete'
+
+
 def test_other_peoples_thread_replies_count_but_the_users_own_never_do(tmp_path):
     store = setup_store(tmp_path / 'state');runner = Runner(store)
     project, session = open_project(store, runner, 'tenant-a', tmp_path)

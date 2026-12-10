@@ -1,7 +1,7 @@
 """A turn is one message answered by one agent, in the project folder."""
 import asyncio
 import pytest
-from backend.agent import AgentRunner, asks_to_proceed, commits_to_work, build_prompt, changes_between, fingerprint, turn_record
+from backend.agent import AgentRunner, KEEP_CHANGE_TEXT, asks_to_proceed, commits_to_work, build_prompt, changes_between, drop_old_change_text, fingerprint, turn_record
 from backend.broker import AgentResult, ProviderError
 from backend.projects import ProjectFiles
 from tests.harness import ScriptedAgent, open_project, setup_store, turn
@@ -29,6 +29,18 @@ async def test_a_turn_answers_and_records_what_it_changed(tmp_path):
     assert next(c for c in reply['changes'] if c['path'] == 'notes.md')['before'] == 'start\n'
     assert (folder/'new.txt').read_text(encoding='utf-8') == 'hello'
     assert agent.calls[0]['root'] == str(folder) and agent.calls[0]['mode'] == 'edit'
+
+
+def test_old_turns_let_go_of_file_text_and_undo_never_blanks_those_files(tmp_path):
+    store, runner, project, session, folder = make(tmp_path)
+    session['messages'] = [{'id': str(i), 'role': 'assistant', 'changes': [{'id': f'c{i}', 'path': 'notes.md', 'status': 'modified', 'before': 'old', 'after': 'new'}]}
+                           for i in range(KEEP_CHANGE_TEXT + 3)]
+    drop_old_change_text(session)
+    kept = [m['changes'][0] for m in session['messages']]
+    assert all(c['text_dropped'] and c['before'] is None for c in kept[:3])
+    assert all(c['before'] == 'old' and 'text_dropped' not in c for c in kept[3:])
+    assert runner.undo_changes('tenant-a', project['id'], session['id'], kept[0:1]) == []
+    assert (folder/'notes.md').read_text(encoding='utf-8') == 'start\n'
 
 
 @pytest.mark.asyncio
