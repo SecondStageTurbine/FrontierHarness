@@ -192,7 +192,7 @@ TOOLS = {
                       'inputSchema': {'type': 'object', 'properties': {}}},
     'read_session': {'description': "Another Frontier session's recent messages.",
                      'inputSchema': {'type': 'object', 'required': ['id'], 'properties': {'id': {'type': 'string'}, 'last': {'type': 'integer', 'description': 'How many messages, default 10.'}}}},
-    'message_session': {'description': "Send a message to another Frontier session; its agent takes it as a new turn (queued if it is busy) "
+    'message_session': {'description': "Send a message to another Frontier session; its agent takes it as a new turn, or mid-turn if it is busy and can (otherwise it waits) "
                                        "and can answer with this tool. Only when the user asks you to talk to another session.",
                         'inputSchema': {'type': 'object', 'required': ['id', 'message'], 'properties': {'id': {'type': 'string'}, 'message': {'type': 'string'}}}},
 }

@@ -65,8 +65,11 @@ def test_the_running_claude_turn_takes_a_message_for_the_same_agent_only(tmp_pat
     runner.steers[('tenant-a', session['id'])] = pipe = Pipe()
     assert runner.inject('tenant-a', session['id'], 'review it', 'codex_cli', 'auto') is None
     assert runner.inject('tenant-a', session['id'], '/compact') is None
-    after = runner.inject('tenant-a', session['id'], 'also add docs', 'claude_cli', 'auto')
+    assert runner.inject('tenant-a', session['id'], 'edit it', mode='read') is None  # A read-only sender never steers a turn that can edit.
+    chip = {'kind': 'file', 'path': 'a.py', 'start': None, 'end': None, 'label': 'a.py'}
+    after = runner.inject('tenant-a', session['id'], 'also add docs', 'claude_cli', 'auto', [chip])
     assert [m['id'] for m in after['messages']][-1] == 'a1' and after['messages'][-2]['content'] == 'also add docs' and after['messages'][-2]['midturn']
+    assert after['messages'][-2]['context'] == [chip]
     assert pipe.lines[0].endswith('also add docs')
 
 

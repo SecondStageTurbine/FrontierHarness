@@ -707,14 +707,15 @@ def install_desktop_routes(app,store,runner,user,scoped,create_session):
         scoped(request,tenant_id)
         get_session(tenant_id,project_id,session_id)
         content=payload.content+context_note(files,tenant_id,project_id,session_id,payload.context)+attachment_note(store,tenant_id,files.root(tenant_id,project_id,session_id),payload.attachment_ids or [])
-        if payload.steer and runner.busy(tenant_id,session_id):
-            # A Claude turn takes the message at its next step; any other turn is stopped and this sent instead.
-            if not payload.context and not payload.attachment_ids and not payload.team:
-                handed=runner.inject(tenant_id,session_id,content,payload.model_id,payload.mode)
-                if handed:
-                    return handed
-            await runner.cancel(tenant_id,session_id)
         chips=[{'kind':c.kind,'path':c.path,'start':c.start,'end':c.end,'label':c.label or c.path or c.kind} for c in payload.context]
+        if (payload.queue or payload.steer) and not payload.team and runner.busy(tenant_id,session_id):
+            # A running turn that can take a message (Claude's) reads it at its next step, beside anything else sent meanwhile.
+            # Otherwise queue waits for the turn to end, and steer stops it and sends this instead.
+            handed=runner.inject(tenant_id,session_id,content,payload.model_id,payload.mode,chips)
+            if handed:
+                return handed
+            if payload.steer:
+                await runner.cancel(tenant_id,session_id)
         return runner.send(tenant_id,project_id,session_id,content,payload.model_id,payload.mode,queue=payload.queue,team=payload.team,context=chips,effort=payload.effort)
 
     @app.post('/api/t/{tenant_id}/projects/{project_id}/sessions/{session_id}/messages/{message_id}/rewind')
@@ -977,6 +978,9 @@ def install_desktop_routes(app,store,runner,user,scoped,create_session):
         model_id=(ADAPTIVE if (last.get('routing') or {}).get('mode')=='adaptive' else last['model_id']) if last else project.get('last_model_id') or ADAPTIVE
         mode='read' if running.get('mode')=='read' else (last or {}).get('mode') or project.get('last_mode') or 'edit'
         content=f'[Message from the Frontier session "{sender["name"]}" (id {session_id}). To answer it, use the message_session tool with that id.]\n\n{payload.content}'
+        # A busy target whose turn can take messages reads this at its next step; a read-only sender only reaches a read-only turn.
+        if runner.inject(tenant_id,target_id,content,mode='read' if mode=='read' else None):
+            return {'sent_to':target['name'],'queued':False}
         queued=runner.busy(tenant_id,target_id)
         try:
             runner.send(tenant_id,target['project_id'],target_id,content,model_id,mode,queue=True)

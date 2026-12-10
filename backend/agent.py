@@ -1040,7 +1040,7 @@ class AgentRunner:
                                                                      else 'asked whether to start; Frontier told it to go ahead.' if content == CARRY_ON
                                                                      else 'said it was starting work and ended its turn; Frontier told it to do the work.'))
 
-    def inject(self, tenant_id, session_id, content, model_id=None, mode=None):
+    def inject(self, tenant_id, session_id, content, model_id=None, mode=None, context=None):
         """Hand a message to the agent of the running turn, which reads it at its next step, and record it in the
         conversation. None when that turn cannot take one: not a Claude turn, between steps of a fallback, finished,
         or a message meant for another agent or posture, which waits for the turn to end instead."""
@@ -1053,7 +1053,7 @@ class AgentRunner:
             return None
         if not steer.push(MIDTURN + content):
             return None
-        session['messages'].insert(session['messages'].index(running), {'id': uid(), 'role': 'user', 'content': content, 'created_at': now(), 'context': [], 'midturn': True})
+        session['messages'].insert(session['messages'].index(running), {'id': uid(), 'role': 'user', 'content': content, 'created_at': now(), 'context': context or [], 'midturn': True})
         self.store.put(tenant_id, 'sessions', session)
         self.store.event(tenant_id, session_id, 'turn.midturn', f'Handed to {running.get("model_name") or "the agent"} while it works.', message_id=running['id'])
         return session
