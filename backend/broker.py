@@ -861,7 +861,7 @@ def read_output(provider, code, out, err, prompt, final):
             raise exhausted_error(provider)
         raise ProviderError(f'{CLI_TOOLS[provider][2]} returned no final message. Confirm the subscription is signed in.')
     # Codex reports only a combined token total, so usage stays unreported. Its session id heads its log.
-    session = re.search(r'session id:\s*(?:\x1b\[[0-9;]*m)*([0-9a-f-]{36})', f'{err}\n{out}')
+    session = re.search(r'session id:(?:\s|\x1b\[[0-9;]*m)*([0-9a-f-]{36})', f'{err}\n{out}')
     return AgentResult(text, None, None, session_id=session.group(1) if session else None)
 
 class ModelBroker:

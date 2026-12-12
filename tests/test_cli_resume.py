@@ -139,6 +139,9 @@ def test_tools_name_their_session_for_the_next_turn(tmp_path):
     final = tmp_path/'final'; final.write_text('hi', encoding='utf-8')
     codex = read_output('codex_cli', 0, '', 'OpenAI Codex\nsession id: \x1b[1m01a14626-a760-74f0-9ff7-c2ffe100a17f\x1b[0m\n', '', final)
     assert codex.session_id == '01a14626-a760-74f0-9ff7-c2ffe100a17f'
+    # Codex 0.175 bolds the label, not the id: "\x1b[1msession id:\x1b[0m <id>".
+    codex = read_output('codex_cli', 0, '\x1b[1msession id:\x1b[0m 01a26b37-4052-7530-9542-65f5e3307975\n', '', '', final)
+    assert codex.session_id == '01a26b37-4052-7530-9542-65f5e3307975'
     opencode = read_output('opencode_cli', 0, json.dumps({'type': 'text', 'sessionID': 'ses_1', 'part': {'type': 'text', 'text': 'hi'}}), '', '', final)
     assert opencode.session_id == 'ses_1'
     run = agent_argv('opencode_cli', ['opencode'], 'm', 'auto', tmp_path, final, {'resume': 'ses_1'})
