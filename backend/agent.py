@@ -1286,6 +1286,12 @@ class AgentRunner:
                             result = await self.broker.invoke_agent(tenant_id, config, prompt if cmd else build_prompt(fresh, False, handoff_text, mode, rules=rules, memory=memory, environment=environment, board=board_text, composition=composition),
                                                                     mode, root, {**turn_extras, 'resume': native['id']})
                             result.resumed = True
+                            if config['provider'] == 'codex_cli':
+                                # Codex reports its session's running totals; this turn used the difference from the last one.
+                                result.totals = (result.input_tokens, result.output_tokens)
+                                prior = native.get('totals')
+                                result.input_tokens, result.output_tokens = [t - b if prior and t is not None and b is not None and t >= b else None
+                                                                             for t, b in zip(result.totals, prior or (None, None))]
                         except ProviderError as exc:
                             if exc.exhausted:
                                 raise
@@ -1467,7 +1473,7 @@ class AgentRunner:
             # The tool's own session now holds this turn too; a reply from anyone else means it no longer
             # has the whole conversation, so later turns replay it.
             if result and result.resumed and not (result.served_by and result.served_by != message['model_id']):
-                session['native'].update(id=result.session_id or session['native']['id'], upto=len(session['messages']))
+                session['native'].update(id=result.session_id or session['native']['id'], upto=len(session['messages']), **({'totals': result.totals} if result.totals else {}))
             else:
                 session['native'] = None
         if not session.get('native') and status == 'complete' and result and result.session_id and not message.get('team') \
@@ -1476,6 +1482,8 @@ class AgentRunner:
             # instead of opening a new session and replaying the transcript.
             config = self.store.get(tenant_id, 'models', message['model_id'])
             session['native'] = {'provider': config['provider'], 'model_id': config['id'], 'id': result.session_id, 'upto': len(session['messages'])}
+            if config['provider'] == 'codex_cli':
+                session['native']['totals'] = (result.input_tokens, result.output_tokens)  # A new Codex session: its totals are this turn's.
             if not session.get('worktree'):
                 folder = self.files.root(tenant_id, project_id, session_id)
                 if Path(folder) != Path(self.store.get(tenant_id, 'projects', project_id)['root']):

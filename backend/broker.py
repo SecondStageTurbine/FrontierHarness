@@ -101,6 +101,7 @@ class AgentResult:
     session_id: str | None = None  # The tool's own conversation id, for resuming it natively next turn.
     resumed: bool = False  # This turn continued the tool's own session rather than replaying the transcript.
     blocked: list = field(default_factory=list)  # Hosts the sandbox's network filter refused during the turn.
+    totals: tuple | None = None  # Codex's running token totals for its whole session, which is what it reports.
 
 def is_exhausted(*texts):
     return any(phrase in (text or '').lower() for text in texts for phrase in LIMIT_PHRASES)

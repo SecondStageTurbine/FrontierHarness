@@ -112,6 +112,25 @@ def test_the_same_agent_keeps_one_tool_session_across_a_chat(tmp_path):
     assert agent.calls[-1]['extras']['resume'] == 'tool-session' and 'Fix the widget.' not in agent.calls[-1]['prompt']
 
 
+def test_a_resumed_codex_turn_counts_its_own_tokens_not_the_session_running_total(tmp_path):
+    root = tmp_path/'proj'; root.mkdir()
+    store = setup_store(tmp_path/'state')
+    project = store.put('tenant-a', 'projects', {'id': 'p1', 'name': 'P', 'root': str(root), 'created_at': '2026-01-01T00:00:00Z'})
+    session = store.put('tenant-a', 'sessions', {'id': 's1', 'project_id': 'p1', 'name': 'Chat', 'messages': [], 'commands': [], 'created_at': '2026-01-01T00:00:00Z'})
+    totals = iter([(100_000, 500), (230_000, 900)])  # Codex reports its whole session's totals after every turn.
+    agent = ScriptedAgent()
+    async def respond(config, prompt, mode, where):
+        tokens = next(totals)
+        return AgentResult('Done.', *tokens, session_id='codex-thread')
+    agent.respond = respond
+    runner = AgentRunner(store, agent)
+    first = asyncio.run(turn(runner, store, 'tenant-a', project, session, 'Fix the widget.', 'codex_cli', 'edit'))
+    assert (first['messages'][-1]['input_tokens'], first['messages'][-1]['output_tokens']) == (100_000, 500)
+    second = asyncio.run(turn(runner, store, 'tenant-a', project, first, 'Now add docs.', 'codex_cli', 'edit'))
+    assert agent.calls[-1]['extras']['resume'] == 'codex-thread'
+    assert (second['messages'][-1]['input_tokens'], second['messages'][-1]['output_tokens']) == (130_000, 400)
+
+
 def test_a_chat_runs_in_its_own_folder_and_resumes_its_tool_session_there(tmp_path):
     root = tmp_path/'Chats'; root.mkdir()
     store = setup_store(tmp_path/'state')
