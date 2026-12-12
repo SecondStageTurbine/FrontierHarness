@@ -137,11 +137,19 @@ def test_a_chat_runs_in_its_own_folder_and_resumes_its_tool_session_there(tmp_pa
 def test_tools_name_their_session_for_the_next_turn(tmp_path):
     from backend.broker import read_output
     final = tmp_path/'final'; final.write_text('hi', encoding='utf-8')
-    codex = read_output('codex_cli', 0, '', 'OpenAI Codex\nsession id: \x1b[1m01a14626-a760-74f0-9ff7-c2ffe100a17f\x1b[0m\n', '', final)
-    assert codex.session_id == '01a14626-a760-74f0-9ff7-c2ffe100a17f'
-    # Codex 0.175 bolds the label, not the id: "\x1b[1msession id:\x1b[0m <id>".
-    codex = read_output('codex_cli', 0, '\x1b[1msession id:\x1b[0m 01a26b37-4052-7530-9542-65f5e3307975\n', '', '', final)
-    assert codex.session_id == '01a26b37-4052-7530-9542-65f5e3307975'
+    # Codex's --json stream (0.175): the session in its first event, usage in its last.
+    stream = '\n'.join(json.dumps(e) for e in [
+        {'type': 'thread.started', 'thread_id': '01a26b37-4052-7530-9542-65f5e3307975'}, {'type': 'turn.started'},
+        {'type': 'item.completed', 'item': {'id': 'item_0', 'type': 'agent_message', 'text': 'done', 'phase': 'final_answer'}},
+        {'type': 'turn.completed', 'usage': {'input_tokens': 36054, 'cached_input_tokens': 30720, 'output_tokens': 41}}])
+    codex = read_output('codex_cli', 0, stream, '', '', final)
+    assert (codex.session_id, codex.text, codex.input_tokens, codex.output_tokens) == ('01a26b37-4052-7530-9542-65f5e3307975', 'hi', 36054, 41)
+    final.unlink()
+    assert read_output('codex_cli', 0, stream, '', '', final).text == 'done'  # No final file: its last message.
+    failed = '\n'.join(json.dumps(e) for e in [{'type': 'thread.started', 'thread_id': 'x'}, {'type': 'turn.failed', 'error': {'message': 'The model is not supported.'}}])
+    with pytest.raises(ProviderError, match='The model is not supported'):
+        read_output('codex_cli', 1, failed, '', '', final)
+    final.write_text('hi', encoding='utf-8')
     opencode = read_output('opencode_cli', 0, json.dumps({'type': 'text', 'sessionID': 'ses_1', 'part': {'type': 'text', 'text': 'hi'}}), '', '', final)
     assert opencode.session_id == 'ses_1'
     run = agent_argv('opencode_cli', ['opencode'], 'm', 'auto', tmp_path, final, {'resume': 'ses_1'})
@@ -154,13 +162,12 @@ def test_resume_spells_itself_for_each_tool(tmp_path):
     claude = agent_argv('claude_cli', ['claude'], 'sonnet', 'edit', tmp_path, tmp_path/'f', {'resume': 'abc'})
     assert claude[claude.index('--resume')+1] == 'abc'
     codex = agent_argv('codex_cli', ['codex'], 'gpt-6-sol', 'read', tmp_path, tmp_path/'f', {'resume': 'abc'})
-    assert codex[codex.index('exec'):codex.index('exec')+4] == ['exec', '--color', 'always', 'resume'] and codex[-2:] == ['abc', '-']
-    assert codex[codex.index('exec')+1:codex.index('exec')+3] == ['--color', 'always']
+    assert codex[codex.index('exec'):codex.index('exec')+3] == ['exec', '--json', 'resume'] and codex[-2:] == ['abc', '-']
     assert 'sandbox_mode="read-only"' in codex and '-C' not in codex
     auto = agent_argv('codex_cli', ['codex'], 'gpt-6-sol', 'auto', tmp_path, tmp_path/'f', {'resume': 'abc'})
     assert '--dangerously-bypass-approvals-and-sandbox' in auto and not any(a.startswith('sandbox_mode') for a in auto)
     fresh = agent_argv('codex_cli', ['codex'], 'gpt-6-sol', 'read', tmp_path, tmp_path/'f')
-    assert fresh[fresh.index('exec')+1:fresh.index('exec')+3] == ['--color', 'always']
+    assert fresh[fresh.index('exec')+1] == '--json'
 
 
 def test_subscription_limits_read_both_plans_and_back_off_when_refused(tmp_path, monkeypatch):

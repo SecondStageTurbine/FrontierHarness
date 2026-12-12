@@ -323,22 +323,23 @@ def test_the_live_view_turns_each_tools_output_into_steps():
 
 
 def test_codex_live_view_separates_reasoning_from_commands_and_mcp_calls():
-    from backend.broker import CodexLive
+    import json
+    from backend.broker import codex_live as line
 
-    line = CodexLive('USER: use exec to fix it')
-    assert line('OpenAI Codex v0.162.1') is None
-    assert line('user') is None
-    assert line('USER: use exec to fix it') is None
-    assert line('\x1b[2mChecking the plan.\x1b[0m') == 'Checking the plan.'
-    assert line('\x1b[3m\x1b[35mexec\x1b[0m') == '▸ exec'
-    assert line('\x1b[1mpython -c "print(1)"\x1b[0m') == '▸ python -c "print(1)"'
-    assert line('\x1b[32msucceeded in 150ms:\x1b[0m') == '  ↳ succeeded in 150ms:'
-    assert line('Latest record timestamp: 2026-10-14') == '  ↳ Latest record timestamp: 2026-10-14'
-    assert line('\x1b[2mReview tools so far: 2\x1b[0m') == 'Review tools so far: 2'
-    assert line('\x1b[1mmcp:\x1b[0m frontier/board_update started') == '▸ mcp: frontier/board_update started'
-    assert line('\x1b[1mmcp:\x1b[0m frontier/board_update (completed)') == '▸ mcp: frontier/board_update (completed)'
-    assert line('\x1b[3m\x1b[35mcodex\x1b[0m') is None
-    assert line('The plan is updated.') == 'The plan is updated.'
+    def item(kind, started=False, **fields):
+        return json.dumps({'type': 'item.started' if started else 'item.completed', 'item': {'id': 'i', 'type': kind, **fields}})
+    assert line('{"type":"thread.started","thread_id":"t"}') is None
+    assert line('2026-12-12T17:00:00 WARN codex_core: a log line on stderr') is None
+    assert line(item('reasoning', text='Checking the plan.')) == 'Checking the plan.'
+    assert line(item('command_execution', True, command='python -c "print(1)"', exit_code=None, status='in_progress')) == '▸ python -c "print(1)"'
+    assert line(item('command_execution', command='python -c "print(1)"', aggregated_output='1\r\n', exit_code=0, status='completed')) == '  ↳ exit 0: 1'
+    assert line(item('mcp_tool_call', True, server='frontier', tool='board_update', arguments={'description': 'step 2'}, status='in_progress')) == '▸ mcp: frontier/board_update step 2'
+    assert line(item('mcp_tool_call', server='frontier', tool='board_update', arguments={}, error=None, status='completed')) == '  ↳ completed'
+    assert line(item('mcp_tool_call', server='frontier', tool='board_update', arguments={}, error={'message': 'refused'}, status='failed')) == '  ↳ refused'
+    assert line(item('file_change', changes=[{'path': 'a.py', 'kind': 'update'}], status='completed')) == '▸ apply patch: a.py'
+    assert line(item('web_search', query='codex json')) == '▸ web search: codex json'
+    assert line(item('agent_message', text='The plan is updated.', phase='commentary')) == 'The plan is updated.'
+    assert line('{"type":"turn.failed","error":{"message":"Usage limit reached."}}') == 'Usage limit reached.'
 
 
 def test_the_live_view_route_returns_new_lines_and_a_workers_lines_reach_its_team(tmp_path):

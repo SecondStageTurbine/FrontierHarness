@@ -467,10 +467,10 @@ def agent_argv(provider, launch, model_name, mode, root, final_path, extras=None
             # sandbox is set through its config key.
             if mode != 'auto':
                 argv += ['-c', 'sandbox_mode=' + toml_value('read-only' if mode == 'read' else codex_write_mode(extras))]
-            argv += ['exec', '--color', 'always', 'resume', '--skip-git-repo-check', '--model', model_name, '--output-last-message', str(final_path)]
+            argv += ['exec', '--json', 'resume', '--skip-git-repo-check', '--model', model_name, '--output-last-message', str(final_path)]
             argv += ['--dangerously-bypass-approvals-and-sandbox'] if mode == 'auto' else []
             return argv + [extras['resume'], '-']
-        argv += ['exec', '--color', 'always', '--skip-git-repo-check', '--model', model_name, '-C', str(root), '--output-last-message', str(final_path)]
+        argv += ['exec', '--json', '--skip-git-repo-check', '--model', model_name, '-C', str(root), '--output-last-message', str(final_path)]
         argv += (['--dangerously-bypass-approvals-and-sandbox'] if mode == 'auto'
                  else ['--sandbox', 'read-only' if mode == 'read' else codex_write_mode(extras)])
         return argv + ['-']
@@ -556,42 +556,39 @@ async def run_cli(argv, stdin_text, work, env=None, on_line=None, steer=None):
 ANSI = re.compile(r'\x1b\[[0-9;?]*[A-Za-z]')
 
 
-class CodexLive:
-    """Classify Codex's human output without losing tool calls absent from its JSON stream."""
-    def __init__(self, prompt):
-        self.prompt = prompt
-        self.section = 'meta'
-
-    def __call__(self, raw):
-        text = ANSI.sub('', raw).strip()
-        if not text or (self.section == 'meta' and text in self.prompt):
-            return None
-        if text == 'user':
-            self.section = 'meta'
-            return None
-        if text == 'codex':
-            self.section = 'thought'
-            return None
-        if text == 'exec':
-            self.section = 'tool'
-            return '▸ exec'
-        if text.startswith(('mcp:', 'web search:', 'collab:', 'hook:', 'apply patch')):
-            self.section = 'tool'
-            return f'▸ {text[:600]}'
-        if text.startswith(('succeeded', 'exited ', 'declined', 'in progress', 'patch:')):
-            self.section = 'result'
-            return f'  ↳ {text[:600]}'
-        # Reasoning summaries are dimmed by Codex; --color always keeps that marker in a pipe.
-        if '\x1b[2m' in raw[:32]:
-            self.section = 'thought'
-        if self.section == 'tool':
-            return f'▸ {text[:600]}'
-        if self.section == 'result':
-            return f'  ↳ {text[:600]}'
-        if self.section == 'thought':
-            return text[:600]
+def codex_live(raw):
+    """One line of the live view from one event of Codex's --json stream: its commands, MCP and web calls,
+    file changes, reasoning and messages. Anything that is not an event (its stderr log) is not news."""
+    try:
+        event = json.loads(raw)
+    except ValueError:
         return None
-
+    if not isinstance(event, dict):
+        return None
+    if event.get('type') in ('error', 'turn.failed'):
+        return (event.get('message') or (event.get('error') or {}).get('message') or '')[:600] or None
+    item = event.get('item') or {}
+    kind, started = item.get('type'), event.get('type') == 'item.started'
+    if kind == 'command_execution':
+        if started:
+            return f'▸ {str(item.get("command") or "")[:600]}'
+        output = ' '.join(str(item.get('aggregated_output') or '').split())
+        return f'  ↳ exit {item.get("exit_code")}' + (f': {output[:400]}' if output else '')
+    if kind == 'mcp_tool_call':
+        if started:
+            return f'▸ mcp: {item.get("server")}/{item.get("tool")} {brief(item.get("arguments"))}'.rstrip()
+        return f'  ↳ {(item.get("error") or {}).get("message") if isinstance(item.get("error"), dict) else item.get("error") or item.get("status")}'[:600]
+    if event.get('type') != 'item.completed':
+        return None
+    if kind == 'web_search':
+        return f'▸ web search: {item.get("query") or ""}'[:600]
+    if kind == 'file_change':
+        return '▸ apply patch: ' + ', '.join(str(c.get('path')) for c in item.get('changes') or [] if isinstance(c, dict))[:600]
+    if kind == 'collab_tool_call':
+        return f'▸ collab: {item.get("tool") or ""}'[:600]
+    if kind in ('reasoning', 'agent_message', 'error'):
+        return (item.get('text') or item.get('message') or '').strip()[:600] or None
+    return None
 
 def brief(value):
     """A tool call's input in one line: the command, file, pattern or address it names."""
@@ -852,17 +849,34 @@ def read_output(provider, code, out, err, prompt, final):
         session = next((e.get('sessionId') for e in events if e.get('type') == 'session'), None)
         return AgentResult(answer, None, None, session_id=session)
     if code != 0:
-        raise cli_exit_error(provider, code, strip_echo(out, prompt), err, opencode_reason(out, err) if provider == 'opencode_cli' else '')
+        raise cli_exit_error(provider, code, strip_echo(out, prompt), err, opencode_reason(out, err) if provider == 'opencode_cli' else codex_reason(out) if provider == 'codex_cli' else '')
     if provider == 'opencode_cli':
         return read_opencode(out, err, provider)
+    return read_codex(out, err, prompt, final, provider)
+
+
+def codex_reason(out):
+    """Codex's own message for a failed turn, from its --json stream."""
+    failed = [e for e in opencode_events(out) if e.get('type') == 'turn.failed']
+    return str(((failed[-1].get('error') or {}).get('message') if failed else '') or '')
+
+
+def read_codex(out, err, prompt, final, provider='codex_cli'):
+    """Codex's --json stream names its session in its first event and its usage in the last; its answer is the
+    last message it wrote to the final file, or failing that its last final-answer message."""
+    events = list(opencode_events(out))
+    messages = [e['item'].get('text') or '' for e in events if e.get('type') == 'item.completed' and (e.get('item') or {}).get('type') == 'agent_message']
     text = final.read_text(encoding='utf-8') if final.is_file() else ''
+    text = text if text.strip() else (messages[-1] if messages else '')
     if not text.strip():
         if is_exhausted(strip_echo(out, prompt), err):
             raise exhausted_error(provider)
-        raise ProviderError(f'{CLI_TOOLS[provider][2]} returned no final message. Confirm the subscription is signed in.')
-    # Codex reports only a combined token total, so usage stays unreported. Its session id heads its log.
-    session = re.search(r'session id:(?:\s|\x1b\[[0-9;]*m)*([0-9a-f-]{36})', f'{err}\n{out}')
-    return AgentResult(text, None, None, session_id=session.group(1) if session else None)
+        reason = codex_reason(out)
+        raise ProviderError(f'{CLI_TOOLS[provider][2]} stopped with an error: {reason[:400]}.' if reason else
+                            f'{CLI_TOOLS[provider][2]} returned no final message. Confirm the subscription is signed in.')
+    session = next((e.get('thread_id') for e in events if e.get('type') == 'thread.started'), None)
+    usage = next((e.get('usage') or {} for e in reversed(events) if e.get('type') == 'turn.completed'), {})
+    return AgentResult(text, usage.get('input_tokens'), usage.get('output_tokens'), session_id=session)
 
 class ModelBroker:
     def __init__(self, store: Store):
@@ -973,7 +987,7 @@ class ModelBroker:
             try:
                 async with asyncio.timeout(extras.get('timeout') or TURN_TIMEOUT):
                     live = extras.get('live')
-                    format_live = CodexLive(prompt) if provider == 'codex_cli' else lambda raw: live_line(provider, raw, prompt)
+                    format_live = codex_live if provider == 'codex_cli' else lambda raw: live_line(provider, raw, prompt)
                     steer = extras.get('steer') if provider == 'claude_cli' else None
                     stdin_text = agy_input(prompt) if provider == 'gemini_cli' else claude_input(prompt) if steer else prompt
                     code, out, err = await run_cli(argv, stdin_text, root, env,
