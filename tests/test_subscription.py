@@ -297,3 +297,18 @@ def test_the_older_javascript_layout_still_runs_through_node(tmp_path, monkeypat
     monkeypatch.setattr(shutil, 'which', lambda name: r'C:\node\node.exe' if name == 'node' else None)
     argv = broker.resolve_cli('claude_cli')
     assert argv[0] == r'C:\node\node.exe' and argv[1].endswith('cli.js')
+
+
+@pytest.mark.asyncio
+async def test_a_spent_opencode_provider_rests_every_model_on_its_quota_and_only_those(tmp_path, monkeypatch):
+    store = setup_store(tmp_path/'state')
+    for model_id, name in [('argon', 'github-copilot/gemini-4-argon'), ('neon', 'github-copilot/gemini-4-neon'), ('ergo', 'amazon-bedrock/us.amazon.ergo-1.0')]:
+        store.put('tenant-a', 'models', {'id': model_id, 'name': name, 'provider': 'opencode_cli', 'model_name': name, 'account': None, 'enabled': True})
+    model_broker = broker.ModelBroker(store)
+    async def spent(tenant_id, candidate, *args):
+        raise broker.exhausted_error('opencode_cli')
+    monkeypatch.setattr(model_broker, 'run_agent', spent)
+    with pytest.raises(broker.ProviderError):
+        await model_broker.invoke_agent('tenant-a', store.get('tenant-a', 'models', 'argon'), 'Prompt.', 'edit', project(tmp_path))
+    # Copilot's models share one quota; Bedrock is another provider with its own.
+    assert broker.cooling(model_broker, 'tenant-a', 'neon') and not broker.cooling(model_broker, 'tenant-a', 'ergo')

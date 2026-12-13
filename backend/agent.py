@@ -1338,7 +1338,8 @@ class AgentRunner:
                     self.save_turn(tenant_id, session_id, message_id, routing=message['routing'])
                     if checks and checks['blame']:
                         reason = f'the project’s tests failed after its change ({checks["command"]})'
-                following = adaptive.stronger(ranked, tried) if reason else None
+                # Ranked when the turn began: an agent that has run out of usage since (a failed re-plan, say) is passed over.
+                following = adaptive.stronger([r for r in ranked if not cooling(self.broker, tenant_id, r['id'])], tried) if reason else None
                 attempts.append({'id': config['id'], 'name': config['name'], 'outcome': reason or 'completed',
                                  'reply': result.text if result else '', 'checks': checks if reason else None})
                 if not reason or following is None:

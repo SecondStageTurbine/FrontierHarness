@@ -60,6 +60,14 @@ def cooling(broker, tenant_id, model_id):
     return broker.cooldowns.get((tenant_id, model_id), 0) > time.monotonic() or window_spent(broker, tenant_id, model_id)
 
 
+def subscription_of(model):
+    """What a model's usage is counted against: its tool, its login and its model, except that OpenCode's models on
+    one upstream provider (github-copilot, amazon-bedrock) all draw on that provider's one quota."""
+    name = model.get('model_name') or ''
+    pool = name.split('/')[0] if model.get('provider') == 'opencode_cli' and '/' in name else name
+    return (model.get('provider'), model.get('account'), pool)
+
+
 def window_spent(broker, tenant_id, model_id):
     """A usage window at 100% that has not reset yet, from the limits Frontier last read for the Usage view.
     Only what is cached is consulted: routing never waits on, or adds to, calls to the providers' endpoints."""
@@ -901,6 +909,11 @@ class ModelBroker:
         ordered = [config] + sorted(siblings, key=lambda m: m.get('created_at') or '')
         return sorted(ordered, key=lambda m: cooling(self, tenant_id, m['id']))
 
+    def pooled(self, tenant_id, config):
+        """This model and every other connected one that draws on the same quota."""
+        pool = subscription_of(config)
+        return [config] + [m for m in self.store.list(tenant_id, 'models') if m['id'] != config['id'] and subscription_of(m) == pool]
+
     async def invoke_agent(self, tenant_id, config, prompt, mode, root, extras=None):
         """Take one turn, trying each connected subscription until one still has usage left."""
         candidates = self.accounts_for(tenant_id, config)
@@ -910,11 +923,15 @@ class ModelBroker:
             except ProviderError as exc:
                 if exc.exhausted:
                     # Rested even when it is the last login, so Adaptive and the fallback stop picking a spent agent first.
-                    self.cooldowns[(tenant_id, candidate['id'])] = time.monotonic() + COOLDOWN_SECONDS
+                    # So is every model drawing on the same quota: the next one would only find it spent too.
+                    until = time.monotonic() + COOLDOWN_SECONDS
+                    for model in self.pooled(tenant_id, candidate):
+                        self.cooldowns[(tenant_id, model['id'])] = until
                 if not exc.exhausted or index == len(candidates)-1:
                     raise
                 continue
-            self.cooldowns.pop((tenant_id, candidate['id']), None)
+            for model in self.pooled(tenant_id, candidate):
+                self.cooldowns.pop((tenant_id, model['id']), None)  # The quota is evidently not spent.
             result.served_by = candidate['id']
             return result
 
