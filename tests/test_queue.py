@@ -42,7 +42,7 @@ async def test_a_queued_message_takes_its_turn_after_the_running_one(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_removing_a_queued_message_and_stopping_drops_the_queue(tmp_path):
+async def test_removing_a_queued_message_and_stopping_holds_the_rest_for_the_next_message(tmp_path):
     store, runner, project, session = make(tmp_path, ScriptedAgent(delay=0.3))
     runner.send('tenant-a', project['id'], session['id'], 'First.', 'claude_cli', 'read')
     a = runner.send('tenant-a', project['id'], session['id'], 'Drop me.', 'claude_cli', 'read', queue=True)['queue'][0]['id']
@@ -52,8 +52,15 @@ async def test_removing_a_queued_message_and_stopping_drops_the_queue(tmp_path):
     await runner.cancel('tenant-a', session['id'])
     await asyncio.sleep(0)
     session = store.get('tenant-a', 'sessions', session['id'])
-    assert session['queue'] == [] and session['messages'][-1]['status'] == 'cancelled'
+    assert [(q['content'], q['held']) for q in session['queue']] == [('Keep me for now.', True)] and session['messages'][-1]['status'] == 'cancelled'
     assert [m['content'] for m in session['messages'] if m['role'] == 'user'] == ['First.']
+    runner.drain('tenant-a', project['id'], session['id'])  # A held message does not start a turn by itself.
+    assert not runner.busy('tenant-a', session['id'])
+    # The next message carries it, to whichever agent that message picks.
+    session = runner.send('tenant-a', project['id'], session['id'], 'Now this.', 'codex_cli', 'read')
+    assert session['queue'] == [] and session['messages'][-2]['content'] == 'Keep me for now.\n\nNow this.'
+    assert session['messages'][-1]['model_id'] == 'codex_cli'
+    await settled(runner, ('tenant-a', session['id']))
 
 
 @pytest.mark.asyncio

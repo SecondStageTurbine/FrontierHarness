@@ -846,6 +846,11 @@ class AgentRunner:
                 raise ValueError('This conversation is still working. Wait for it to finish or stop it.')
             session.setdefault('queue', []).append({'id': uid(), 'content': content, 'model_id': model_id, 'mode': mode, 'created_at': now(), 'team': team, 'context': context or [], 'effort': effort})
             return self.store.put(tenant_id, 'sessions', session)
+        held = [q for q in session.get('queue') or [] if q.get('held')]
+        if held:
+            content = '\n\n'.join([q['content'] for q in held] + [content])
+            context = [c for q in held for c in q.get('context') or []] + list(context or [])
+            session['queue'] = [q for q in session['queue'] if not q.get('held')]
         project = self.store.get(tenant_id, 'projects', project_id)
         if not self.files.root(tenant_id, project_id, session_id).is_dir():
             raise FileNotFoundError('This project’s folder is not available. Reconnect the drive or open the project again.')
@@ -936,7 +941,7 @@ class AgentRunner:
             if (session.get('goal') or {}).get('status') == 'active':
                 return self.advance_goal(tenant_id, project_id, session)
             return self.carry_on(tenant_id, project_id, session)
-        if not queued or self.busy(tenant_id, session_id):
+        if not queued or self.busy(tenant_id, session_id) or any(q.get('held') for q in queued):
             return
         item, session['queue'] = queued[0], queued[1:]
         self.store.put(tenant_id, 'sessions', session)
@@ -1736,10 +1741,11 @@ class AgentRunner:
         task = self.turns.get((tenant_id, session_id))
         if not task or task.done():
             raise ValueError('This conversation is not running.')
-        # Stopping is the user stepping in, so whatever was waiting behind this turn is dropped too.
+        # Stopping is the user stepping in: whatever was waiting behind this turn does not run on its own,
+        # it is held and goes along with the next message, to whichever agent that one picks.
         session = self.store.get(tenant_id, 'sessions', session_id)
         if session.get('queue'):
-            session['queue'] = []
+            session['queue'] = [{**q, 'held': True} for q in session['queue']]
             self.store.put(tenant_id, 'sessions', session)
         task.cancel()
         try:
