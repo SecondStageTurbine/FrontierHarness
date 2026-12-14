@@ -112,6 +112,7 @@ def create_app(directory=None, broker=None):
     if not token_file.exists():
         token_file.write_text(secrets.token_urlsafe(32), encoding='utf-8')
     app.state.mcp_token = token_file.read_text(encoding='utf-8').strip()
+    DATA_FILES = ('.csv','.tsv','.txt','.log','.json','.jsonl','.xml')
     BINARY_ATTACHMENTS = {'.mp4','.mov','.webm','.mkv','.avi','.mp3','.wav','.m4a','.ogg','.zip','.tar','.gz','.7z','.sqlite','.db','.parquet'}
     # What this process actually bound at start; the flag may already say otherwise for the next start.
     app.state.bound_remote = remote.enabled(store.directory) and os.environ.get('HARNESS_DATA_DIR') is not None
@@ -563,15 +564,17 @@ def create_app(directory=None, broker=None):
                 raise ValueError('Images must be smaller than 10 MB.')
             result = store.put(tenant_id,'attachments',dict(id=uid(),name=filename,kind='image',content=f'data:{mime};base64,'+base64.b64encode(raw).decode('ascii'),size=len(raw),created_at=now()))
             return {k:v for k,v in result.items() if k!='content'}
-        if Path(filename).suffix.lower() in BINARY_ATTACHMENTS:
-            # Video, audio and archives are kept as files beside the database, never in it, and
-            # the instruct route copies them into the project for the agent's own tools.
+        def keep_as_file():
+            # Kept as a file beside the database, never in it; the instruct route copies it into the
+            # project, where the agent opens it with its own tools instead of reading it in the prompt.
             folder = store.directory/'attachments'
             folder.mkdir(exist_ok=True)
             attachment_id = uid()
             (folder/(attachment_id+Path(filename).suffix.lower())).write_bytes(raw)
             result = store.put(tenant_id,'attachments',dict(id=attachment_id,name=filename,kind='file',path=str(folder/(attachment_id+Path(filename).suffix.lower())),size=len(raw),created_at=now()))
             return {k:v for k,v in result.items() if k!='path'}
+        if Path(filename).suffix.lower() in BINARY_ATTACHMENTS:
+            return keep_as_file()  # Video, audio and archives.
         # Decided by format, not by whether the bytes happen to survive a UTF-8 decode:
         # a small office file that decodes would otherwise reach the model as gibberish.
         if filename.lower().endswith(('.doc','.xls','.ppt','.rtf','.pages','.numbers','.key')):
@@ -584,12 +587,17 @@ def create_app(directory=None, broker=None):
             else:
                 content = raw.decode('utf-8')
         except Exception:
+            if filename.lower().endswith(DATA_FILES):
+                return keep_as_file()  # A CSV Excel saved as UTF-16 or in the Windows code page: the agent reads it as a file.
             raise ValueError('Use a UTF-8 text or source file, a Word, Excel or PowerPoint document, or a text-based PDF of up to 100 pages.') from None
         if not content.strip():
             # A scanned PDF is the common case here, and 'no extractable text' reads as a
             # broken file unless the message says what is actually missing.
             raise ValueError('This PDF holds no extractable text. A scanned PDF needs OCR before it can be read.' if filename.lower().endswith('.pdf') else 'This file contains no text.')
-        if '\x00' in content or len(content)>100000:
+        if len(content)>100000 or ('\x00' in content and filename.lower().endswith(DATA_FILES)):
+            # Too long to put in the prompt, like a spreadsheet export of thousands of rows: handed over as a file instead.
+            return keep_as_file()
+        if '\x00' in content:
             raise ValueError('File must contain extractable text, up to 100,000 characters.')
         result = store.put(tenant_id,'attachments',dict(id=uid(),name=filename,kind='text',content=content,size=len(raw),created_at=now()))
         return {k:v for k,v in result.items() if k!='content'}

@@ -426,6 +426,19 @@ def test_binary_attachments_are_kept_as_files_and_copied_into_the_project(tmp_pa
         assert '.frontier/attachments/clip.mp4' in detail['messages'][0]['content'] and (root/'.frontier'/'attachments'/'clip.mp4').stat().st_size == 112
 
 
+def test_a_spreadsheet_too_long_for_the_prompt_is_handed_over_as_a_file(tmp_path):
+    with TestClient(create_app(str(tmp_path/'state'), ScriptedAgent())) as c:
+        t = setup(c)
+        rows = 'id,name,amount\n' + ''.join(f'{i},Customer {i},{i * 3}.50\n' for i in range(8000))
+        big = c.post(f'/api/t/{t}/attachments', files={'file': ('export.csv', rows.encode('utf-8'), 'text/csv')})
+        assert big.status_code == 200, big.text
+        assert big.json()['kind'] == 'file' and len(rows) > 100_000
+        excel = c.post(f'/api/t/{t}/attachments', files={'file': ('excel.csv', 'id,naïve\n1,café\n'.encode('cp1252'), 'text/csv')})
+        assert excel.status_code == 200 and excel.json()['kind'] == 'file'
+        small = c.post(f'/api/t/{t}/attachments', files={'file': ('few.csv', b'id\n1\n', 'text/csv')}).json()
+        assert small['kind'] == 'text'
+
+
 def test_review_tasks_go_to_a_different_model_family_from_the_lead_and_the_authors():
     agents = [{'id': 'claude_cli', 'name': 'Claude', 'provider': 'claude_cli', 'model_name': 'sonnet'},
               {'id': 'codex_cli', 'name': 'Codex', 'provider': 'codex_cli', 'model_name': 'gpt'},
