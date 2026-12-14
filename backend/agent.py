@@ -540,18 +540,29 @@ def fingerprint(files, tenant_id, project_id, session_id=None):
 
 
 KEEP_CHANGE_TEXT = 20  # Turns per conversation that keep their files' full before and after text.
+TURN_CHANGE_TEXT = 2_000_000  # Characters of that text one turn keeps; a turn that rewrote or deleted hundreds of files keeps the rest by path only.
 
 
 def drop_old_change_text(session):
     """Every turn records the whole before and after text of each file it changed, inside the conversation's one
     record. A 600 KB file edited on every turn grew one conversation past 130 MB; every read and save of it then
     stalled the backend until agents' own Frontier tools timed out. Older turns keep each change's path and status;
-    their revert uses the git checkpoint, which never needed this text."""
+    their revert uses the git checkpoint, which never needed this text. One turn that deleted 377 backup files kept
+    24 MB on its own, so each turn also keeps at most TURN_CHANGE_TEXT characters. Says whether anything was let go."""
     replies = [m for m in session.get('messages') or [] if m.get('changes')]
-    for message in replies[:-KEEP_CHANGE_TEXT]:
+    dropped = False
+    for index, message in enumerate(replies):
+        old, kept = index < len(replies) - KEEP_CHANGE_TEXT, 0
         for change in message['changes']:
-            if change.get('before') is not None or change.get('after') is not None:
+            size = len(change.get('before') or '') + len(change.get('after') or '')
+            if not size:
+                continue
+            if old or kept + size > TURN_CHANGE_TEXT:
                 change.update(before=None, after=None, text_dropped=True)
+                dropped = True
+            else:
+                kept += size
+    return dropped
 
 
 def changes_between(before, after):
@@ -1766,6 +1777,8 @@ class AgentRunner:
         for row in rows:
             session = json.loads(row['data'])
             stuck = [m for m in session['messages'] if m.get('role') == 'assistant' and m.get('status') == 'running']
+            if drop_old_change_text(session) and not stuck:
+                self.store.put(row['tenant_id'], 'sessions', session)  # Conversations grown before the per-turn limit shrink once.
             if not stuck:
                 continue
             for message in stuck:

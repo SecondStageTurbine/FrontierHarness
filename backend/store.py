@@ -80,8 +80,9 @@ class Store:
         if value.get('tenant_id', tenant_id) != tenant_id:
             raise TenantIsolationViolationException('Resource ownership mismatch.')
         value = {**value, 'tenant_id': tenant_id, 'updated_at': now()}
+        data = json.dumps(value)  # Outside the lock: a large conversation takes a while to encode, and every other read waits on the lock.
         with self.db() as db:
-            db.execute('INSERT INTO entities VALUES(?,?,?,?) ON CONFLICT(tenant_id,kind,id) DO UPDATE SET data=excluded.data', (tenant_id, kind, value['id'], json.dumps(value)))
+            db.execute('INSERT INTO entities VALUES(?,?,?,?) ON CONFLICT(tenant_id,kind,id) DO UPDATE SET data=excluded.data', (tenant_id, kind, value['id'], data))
         return value
 
     def get(self, tenant_id, kind, entity_id):

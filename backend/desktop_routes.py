@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from fastapi import File, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, RedirectResponse, Response, StreamingResponse
 
 from . import (
     automations,
@@ -462,7 +462,9 @@ def install_desktop_routes(app,store,runner,user,scoped,create_session):
     def session_detail(tenant_id:str,project_id:str,session_id:str,request:Request):
         scoped(request,tenant_id)
         session=get_session(tenant_id,project_id,session_id)
-        return {**session,'context':context_usage(session),'approvals':runner.pending(tenant_id,session_id)}
+        # Encoded here, in the worker thread, not by FastAPI: its generic encoder walks every message and file diff in
+        # pure Python on the event loop, and a long conversation re-read on each live event then froze every request.
+        return Response(json.dumps({**session,'context':context_usage(session),'approvals':runner.pending(tenant_id,session_id)},default=str),media_type='application/json')
 
     # ── Approvals: a running Claude turn asks through its permission tool, the user answers here ──
     @app.post('/internal/approvals')

@@ -1,7 +1,7 @@
 """A turn is one message answered by one agent, in the project folder."""
 import asyncio
 import pytest
-from backend.agent import AgentRunner, KEEP_CHANGE_TEXT, asks_to_proceed, commits_to_work, build_prompt, changes_between, drop_old_change_text, fingerprint, turn_record
+from backend.agent import AgentRunner, KEEP_CHANGE_TEXT, TURN_CHANGE_TEXT, asks_to_proceed, commits_to_work, build_prompt, changes_between, drop_old_change_text, fingerprint, turn_record
 from backend.broker import AgentResult, ProviderError
 from backend.projects import ProjectFiles
 from tests.harness import ScriptedAgent, open_project, setup_store, turn
@@ -41,6 +41,17 @@ def test_old_turns_let_go_of_file_text_and_undo_never_blanks_those_files(tmp_pat
     assert all(c['before'] == 'old' and 'text_dropped' not in c for c in kept[3:])
     assert runner.undo_changes('tenant-a', project['id'], session['id'], kept[0:1]) == []
     assert (folder/'notes.md').read_text(encoding='utf-8') == 'start\n'
+
+
+def test_a_turn_that_touched_hundreds_of_large_files_keeps_only_so_much_of_their_text():
+    big = 'x' * 150_000
+    session = {'messages': [{'id': 'm', 'role': 'assistant', 'changes': [{'id': str(i), 'path': f'f{i}.bak', 'status': 'removed', 'before': big, 'after': None} for i in range(30)]
+                                                                       + [{'id': 's', 'path': 'small.md', 'status': 'modified', 'before': 'a', 'after': 'b'}]}]}
+    assert drop_old_change_text(session)
+    changes = session['messages'][0]['changes']
+    assert sum(len(c['before'] or '') for c in changes) <= TURN_CHANGE_TEXT and changes[0]['before'] == big
+    assert changes[-2]['text_dropped'] and changes[-1]['before'] == 'a'  # A small file past a big one still keeps its text.
+    assert not drop_old_change_text(session)
 
 
 @pytest.mark.asyncio
