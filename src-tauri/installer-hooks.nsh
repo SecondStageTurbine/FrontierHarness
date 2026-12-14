@@ -9,15 +9,29 @@
 ; A silent install ignores a failed overwrite. NSIS records the error and carries on,
 ; so one locked executable yields a successful-looking upgrade that still runs the old
 ; binary, with the new version in the registry. Refuse before writing anything.
+; A closed process can keep its executable locked for seconds: a busy backend with agent turns
+; still running takes a while to die, and antivirus scans the file as it is released. One check
+; after half a second failed updates that a short wait would have let through, so keep trying
+; for up to 30 seconds before giving up.
 !macro FailIfLocked file
   ${If} ${FileExists} "$INSTDIR\${file}"
     Push $R9
-    ClearErrors
-    FileOpen $R9 "$INSTDIR\${file}" a
-    ${If} ${Errors}
-      Abort "${file} is open and cannot be replaced, so nothing was installed. Close ${PRODUCTNAME}, wait for any antivirus scan of it to finish, then run this installer again."
-    ${EndIf}
-    FileClose $R9
+    Push $R8
+    StrCpy $R8 0
+    ${Do}
+      ClearErrors
+      FileOpen $R9 "$INSTDIR\${file}" a
+      ${IfNot} ${Errors}
+        FileClose $R9
+        ${Break}
+      ${EndIf}
+      IntOp $R8 $R8 + 1
+      ${If} $R8 >= 60
+        Abort "${file} is open and cannot be replaced, so nothing was installed. Close ${PRODUCTNAME}, wait for any antivirus scan of it to finish, then run this installer again."
+      ${EndIf}
+      Sleep 500
+    ${Loop}
+    Pop $R8
     Pop $R9
   ${EndIf}
 !macroend
