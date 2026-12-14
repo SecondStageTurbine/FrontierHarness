@@ -1,0 +1,3 @@
+## Frontier 0.27.106
+
+- **Large spreadsheets and data files can be attached.** A CSV, TSV, text, log, JSON or XML file, or an Excel, Word, PowerPoint or PDF document, that holds more than 100,000 characters used to be refused with "File must contain extractable text, up to 100,000 characters." It is now handed to the agent as a file in the project's `.frontier/attachments` folder, which the agent opens with its own tools, as it already did for video and archives. A CSV that Excel saved as "Unicode Text" or in the Windows code page is handed over the same way instead of being refused. Smaller files are still read straight into the message.
