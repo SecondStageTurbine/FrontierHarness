@@ -1,0 +1,3 @@
+## Frontier 0.27.107
+
+- **A Daybreak switch for each Codex agent.** In Agents & providers, a Codex agent now has a Daybreak setting: On, Off, or Codex's own setting (the default, which changes nothing). On passes `-c daybreak=true` to that agent's turns, which is how Daybreak is reached now that OpenAI retires the `gpt-daybreak-blue-latest` and `gpt-daybreak-red-latest` aliases on December 18: pick a specific model such as `gpt-6-sol` and turn Daybreak on. Before this, an agent could only follow Codex's shared config, so one named for Daybreak could run without it. gpt-6-astra still runs with Daybreak off, since it refuses to start with it.
