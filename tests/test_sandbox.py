@@ -112,6 +112,18 @@ def test_codex_disables_daybreak_only_for_astra(tmp_path, mode, extras):
     assert not has_override(argv('gpt-6-sol'))
 
 
+def test_a_codex_agents_daybreak_switch_reaches_the_command_line(tmp_path):
+    from backend.broker import agent_argv
+    from backend.schemas import ModelConfig
+    argv = lambda model, daybreak: agent_argv('codex_cli', ['codex'], model, 'auto', tmp_path, tmp_path/'final', {'daybreak': daybreak})
+    pairs = lambda args: [args[i + 1] for i in range(len(args) - 1) if args[i] == '-c' and args[i + 1].startswith('daybreak=')]
+    assert pairs(argv('gpt-6-sol', True)) == ['daybreak=true'] and pairs(argv('gpt-6-sol', False)) == ['daybreak=false']
+    assert pairs(argv('gpt-6-sol', None)) == []  # Left to the tool's own config.
+    assert pairs(argv('gpt-6-astra', True)) == ['daybreak=false']  # Astra refuses Daybreak whatever the switch says.
+    with pytest.raises(ValueError):
+        ModelConfig(name='Opus', provider='claude_cli', model_name='opus', daybreak=True)
+
+
 @pytest.mark.parametrize('network', ['agent', 'allowlist'])
 def test_codex_restricted_network_gets_a_running_frontier_filter(tmp_path, monkeypatch, network):
     from backend.broker import ModelBroker, AgentResult, agent_argv

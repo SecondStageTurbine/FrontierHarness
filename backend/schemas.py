@@ -45,6 +45,8 @@ class ModelConfig(StrictModel):
     cost_class: Literal['free', 'low', 'medium', 'high', 'premium'] | None = None
     # How hard this agent thinks by default; a message may choose another. Empty keeps the tool's own setting.
     effort: Effort | None = None
+    # Codex only: Daybreak on or off for this agent's turns. Empty keeps the tool's own config.
+    daybreak: bool | None = None
     enabled: bool = True
 
     @model_validator(mode='after')
@@ -70,6 +72,8 @@ class ModelConfig(StrictModel):
             levels = EFFORTS.get(self.provider)
             raise ValueError(f'This agent takes {", ".join(levels)} as its effort.' if levels else
                              'This agent has no effort setting in Frontier.' + (' Name the effort in the model, such as gemini-3.8-flash-high.' if self.provider == 'gemini_cli' else ''))
+        if self.daybreak is not None and self.provider != 'codex_cli':
+            raise ValueError('Daybreak is a Codex setting.')
         if self.capabilities:
             from .adaptive import CAPABILITIES
             if any(k not in CAPABILITIES for k in self.capabilities) or any(not 0 <= v <= 10 for v in self.capabilities.values()):

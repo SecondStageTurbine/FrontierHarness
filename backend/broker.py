@@ -443,6 +443,10 @@ def agent_argv(provider, launch, model_name, mode, root, final_path, extras=None
             # A user's Daybreak default is valid for compatible Codex sessions, but Astra rejects
             # it before starting. Override this invocation without changing their shared config.
             argv += ['-c', 'daybreak=false']
+        elif extras.get('daybreak') is not None:
+            # The agent's own switch: a Daybreak model is a plain model ID plus daybreak=true, since the
+            # gpt-daybreak-*-latest aliases were retired. Overrides the shared config for this run only.
+            argv += ['-c', f'daybreak={str(extras["daybreak"]).lower()}']
         if extras.get('effort'):
             argv += ['-c', f'model_reasoning_effort={toml_value(extras["effort"])}']
         if mode == 'edit' and not extras.get('outer_sandbox'):
@@ -999,6 +1003,7 @@ class ModelBroker:
                 env['OPENCODE_CONFIG_CONTENT'] = json.dumps(mcp_config_for_opencode(servers))
             # A turn names its effort; a call that does not (a team's lead, a summary) runs at the agent's default.
             extras['effort'] = valid_effort(provider, extras['effort'] if 'effort' in extras else config.get('effort'))
+            extras['daybreak'] = config.get('daybreak')
             if provider == 'opencode_cli':
                 extras['opencode_major'] = await asyncio.to_thread(opencode_major, launch)
             argv = [*(extras.get('argv_prefix') or []), *agent_argv(provider, launch, config['model_name'], mode, root, final, extras)]
