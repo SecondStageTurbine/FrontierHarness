@@ -1,6 +1,6 @@
 [package]
 name = "frontier"
-version = "0.27.107"
+version = "0.27.108"
 description = "Desktop AI harness"
 edition = "2021"
 
