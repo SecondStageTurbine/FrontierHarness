@@ -138,6 +138,15 @@ def test_slack_mid_turn_waits_with_one_note_when_the_turn_cannot_take_it(tmp_pat
     assert not posted  # One note per message, not one per tick.
 
 
+def test_a_long_backlog_is_noted_once_not_once_per_tick(tmp_path):
+    store, runner, session = slack_session(tmp_path, steerable=False)
+    history = [{'ts': f'{101 + i}.0', 'user': 'UNELSON', 'text': f'question {i}'} for i in range(60)]
+    posted, _ = tick_with(store, runner, session, history)
+    assert len(posted) == 60
+    posted, _ = tick_with(store, runner, session, history)
+    assert not posted
+
+
 def test_a_handed_in_message_left_unanswered_through_a_long_step_gets_one_note(tmp_path):
     store, runner, session = slack_session(tmp_path, steerable=True)
     tick_with(store, runner, session, [{'ts': '105.0', 'user': 'UNELSON', 'text': 'what are you on?'}])

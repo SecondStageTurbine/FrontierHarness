@@ -319,7 +319,9 @@ async def during(store, runner, tenant_id, session, client, headers):
                     f'{mention_of(listen, message.get("user"))}mid-turn; your message is queued and will be answered when it finishes.')
             await call(client, headers, 'chat.postMessage', channel=listen['channel'], thread_ts=thread, text=PREFIX + note)
             session = store.get(tenant_id, 'sessions', session['id'])
-            session['slack']['acked'] = (session['slack'].get('acked') or [])[-49:] + [message['ts']]
+            # Uncapped: a cap below the backlog dropped the oldest note, so every tick re-noted one message. step()
+            # prunes it to the messages still waiting when the turn ends.
+            session['slack']['acked'] = (session['slack'].get('acked') or []) + [message['ts']]
         store.put(tenant_id, 'sessions', session)
 
 
