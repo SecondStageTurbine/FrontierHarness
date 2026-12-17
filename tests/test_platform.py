@@ -32,6 +32,12 @@ def test_mcp_servers_reach_each_tool_in_its_own_spelling(tmp_path, monkeypatch):
     codex = agent_argv('codex_cli', ['codex'], 'gpt', 'edit', tmp_path, tmp_path/'f', {'mcp_servers': servers})
     assert 'mcp_servers.graft.command="npx"' in codex and 'mcp_servers.graft.args=["-y", "graft-mcp"]' in codex and 'mcp_servers.docs.url="https://mcp.example.com/"' in codex
     assert codex.index('-c') < codex.index('exec')  # Overrides are global flags and precede the subcommand.
+    # A server the user's own Codex config already defines keeps its own transport: a url merged onto their
+    # stdio entry stops Codex before it starts. Its approval still applies.
+    (tmp_path/'config.toml').write_text('[mcp_servers.docs]\ncommand = "py"\nargs = ["rag.py"]\n', encoding='utf-8')
+    mine = agent_argv('codex_cli', ['codex'], 'gpt', 'edit', tmp_path, tmp_path/'f', {'mcp_servers': servers, 'codex_home': str(tmp_path)})
+    assert not any(a.startswith('mcp_servers.docs.url') for a in mine) and 'mcp_servers.graft.command="npx"' in mine
+    assert 'mcp_servers.docs.default_tools_approval_mode="approve"' in mine
     assert toml_value({'K': 'v', 'ON': True}) == '{K = "v", ON = true}'
     opencode = mcp_config_for_opencode(servers)['mcp']
     assert opencode['graft'] == {'type': 'local', 'command': ['npx', '-y', 'graft-mcp'], 'environment': {'A': '1'}, 'enabled': True}

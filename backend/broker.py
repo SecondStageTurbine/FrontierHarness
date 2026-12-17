@@ -131,6 +131,9 @@ def cli_exit_error(provider, code, out, err, reported=''):
         hint = (" The conversation outgrew the model's context window: give this model smaller tasks, or raise the context size"
                 " of the model server and the limit in the tool's settings.") if 'context' in reported.lower() else ''
         return ProviderError(f'{CLI_TOOLS[provider][2]} stopped with an error: {reported[:400]}.{hint}')
+    config_error = re.search(r'Error loading config\.toml:.*', ' '.join((err or '').split()))
+    if config_error:
+        return ProviderError(f'{CLI_TOOLS[provider][2]} could not start: {config_error.group(0)[:300]}')
     if provider == 'deepseek_harness':
         return ProviderError(f'DeepSeek Harness headless exited with code {code}. Check its headless profile and credentials in DeepSeek Harness.')
     return ProviderError(f'The {CLI_TOOLS[provider][2]} command line tool exited with code {code}. Run it once in a terminal to confirm the subscription is signed in.')
@@ -379,6 +382,17 @@ def windows_shim(command, args):
     return command, args
 
 
+def codex_own_servers(home):
+    """The MCP server names the user's Codex config.toml already defines; none when no home is given."""
+    import tomllib
+    if not home:
+        return set()
+    try:
+        config = tomllib.loads((Path(home)/'config.toml').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return set()
+    return set(config.get('mcp_servers') or {})
+
 def agent_argv(provider, launch, model_name, mode, root, final_path, extras=None):
     """One posture, four spellings. This is the only place the tools differ on power.
 
@@ -456,9 +470,15 @@ def agent_argv(provider, launch, model_name, mode, root, final_path, extras=None
             network = (extras.get('sandbox') or {}).get('network', 'open')
             network_access = network == 'open' or bool(extras.get('network_filter_active'))
             argv += ['-c', 'sandbox_workspace_write.network_access=' + str(network_access).lower()]
+        own = codex_own_servers(extras.get('codex_home'))
         for server in servers:
-            key = 'mcp_servers.' + re.sub(r'[^A-Za-z0-9_-]', '_', server['name'])
-            if server.get('transport') == 'http':
+            name = re.sub(r'[^A-Za-z0-9_-]', '_', server['name'])
+            key = 'mcp_servers.' + name
+            if name in own:
+                # The user's Codex already runs a server by this name. Its fields and ours would merge into one entry,
+                # and a url beside a command stops Codex before it starts ("url is not supported for stdio"). Theirs runs.
+                pass
+            elif server.get('transport') == 'http':
                 argv += ['-c', f'{key}.url={toml_value(server["url"])}']
             else:
                 command, args = windows_shim(server['command'], server.get('args') or [])
@@ -1004,6 +1024,7 @@ class ModelBroker:
             # A turn names its effort; a call that does not (a team's lead, a summary) runs at the agent's default.
             extras['effort'] = valid_effort(provider, extras['effort'] if 'effort' in extras else config.get('effort'))
             extras['daybreak'] = config.get('daybreak')
+            extras['codex_home'] = env.get('CODEX_HOME') or str(Path.home()/'.codex')
             if provider == 'opencode_cli':
                 extras['opencode_major'] = await asyncio.to_thread(opencode_major, launch)
             argv = [*(extras.get('argv_prefix') or []), *agent_argv(provider, launch, config['model_name'], mode, root, final, extras)]
