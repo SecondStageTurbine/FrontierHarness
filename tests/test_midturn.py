@@ -38,6 +38,15 @@ def test_a_message_pushed_into_a_running_claude_turn_reaches_it(tmp_path):
     assert not steer.push('too late')  # The result closed the input.
 
 
+def test_a_codex_that_finishes_its_turn_but_never_exits_is_stopped_and_its_turn_kept(tmp_path, monkeypatch):
+    from backend import broker
+    monkeypatch.setattr(broker, 'SETTLE_AFTER', 0.5)
+    script = tmp_path/'fake_codex.py'
+    script.write_text('import sys, time\nsys.stdin.read()\nprint(\'{"type":"turn.completed","usage":{}}\', flush=True)\ntime.sleep(600)\n', encoding='utf-8')
+    code, out, _ = asyncio.run(asyncio.wait_for(run_cli([sys.executable, str(script)], 'go', str(tmp_path), finished=broker.codex_turn_completed), 20))
+    assert code == 0 and 'turn.completed' in out
+
+
 def running_session(tmp_path):
     store = setup_store(tmp_path/'state')
     runner = AgentRunner(store, ScriptedAgent())

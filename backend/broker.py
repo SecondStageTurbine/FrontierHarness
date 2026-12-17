@@ -541,7 +541,9 @@ def agent_argv(provider, launch, model_name, mode, root, final_path, extras=None
         argv += ['--command', extras['slash']['name']] + ([extras['slash']['args']] if extras['slash']['args'] else [])
     return argv + (['--auto'] if mode == 'auto' else [])
 
-async def run_cli(argv, stdin_text, work, env=None, on_line=None, steer=None):
+SETTLE_AFTER = 60  # Seconds a tool may take to exit after its stream says the turn finished.
+
+async def run_cli(argv, stdin_text, work, env=None, on_line=None, steer=None, finished=None):
     """Run an agent tool to completion, killing its whole tree on timeout or cancellation.
 
     Stderr comes back only so a spent subscription can be told apart from a broken install. It
@@ -552,6 +554,18 @@ async def run_cli(argv, stdin_text, work, env=None, on_line=None, steer=None):
     proc = await asyncio.create_subprocess_exec(*argv, cwd=work, env=child_env(**(env or {})), limit=1 << 26,
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, **child_flags())
     out, err = [], []
+    done, forced = asyncio.Event(), False
+
+    async def settle():
+        # Codex can finish its turn, write its final message, and then never exit; the turn waited on it for good.
+        nonlocal forced
+        await done.wait()
+        try:
+            async with asyncio.timeout(SETTLE_AFTER):
+                await proc.wait()
+        except TimeoutError:
+            forced = True
+            await terminate(proc)
 
     async def feed():
         try:
@@ -570,23 +584,31 @@ async def run_cli(argv, stdin_text, work, env=None, on_line=None, steer=None):
             sink.append(line)
             if steer is not None and stream is proc.stdout and is_claude_result(line):
                 steer.close()  # Claude waits for more input after its result; closing it ends the run.
+            if finished and stream is proc.stdout and finished(line):
+                done.set()
             if on_line:
                 try:
                     on_line(line.decode('utf-8', errors='replace'))
                 except Exception:  # The live view never takes a turn down.
                     logging.getLogger('frontier.broker').exception('live view line failed')
 
+    settling = asyncio.create_task(settle())
     try:
         await asyncio.gather(feed(), pump(proc.stdout, out), pump(proc.stderr, err))
         await proc.wait()
     finally:
+        settling.cancel()
         if steer is not None:
             steer.close()
         await terminate(proc)
-    return proc.returncode, b''.join(out).decode('utf-8', errors='replace'), b''.join(err).decode('utf-8', errors='replace')
+    return 0 if forced else proc.returncode, b''.join(out).decode('utf-8', errors='replace'), b''.join(err).decode('utf-8', errors='replace')
 
 
 ANSI = re.compile(r'\x1b\[[0-9;?]*[A-Za-z]')
+
+
+def codex_turn_completed(line):
+    return b'"type":"turn.completed"' in line[:40]
 
 
 def codex_live(raw):
@@ -1035,7 +1057,8 @@ class ModelBroker:
                     steer = extras.get('steer') if provider == 'claude_cli' else None
                     stdin_text = agy_input(prompt) if provider == 'gemini_cli' else claude_input(prompt) if steer else prompt
                     code, out, err = await run_cli(argv, stdin_text, root, env,
-                                                   (lambda raw: (line := format_live(raw)) and live(line)) if live else None, steer)
+                                                   (lambda raw: (line := format_live(raw)) and live(line)) if live else None, steer,
+                                                   codex_turn_completed if provider == 'codex_cli' else None)
                 # A tool may echo the conversation; words like 'quota' in it must not read as the tool running out.
                 err = strip_echo(err, prompt)
             except TimeoutError:
