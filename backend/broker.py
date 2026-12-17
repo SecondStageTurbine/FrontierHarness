@@ -554,11 +554,12 @@ async def run_cli(argv, stdin_text, work, env=None, on_line=None, steer=None, fi
     proc = await asyncio.create_subprocess_exec(*argv, cwd=work, env=child_env(**(env or {})), limit=1 << 26,
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, **child_flags())
     out, err = [], []
-    done, forced = asyncio.Event(), False
+    done, forced, cut = asyncio.Event(), False, False
 
     async def settle():
-        # Codex can finish its turn, write its final message, and then never exit; the turn waited on it for good.
-        nonlocal forced
+        # Codex can finish its turn and then never exit, or exit while something it started (a Gradle daemon) still
+        # holds its output open; either way the turn waited for good. Once it says it finished, it gets a while.
+        nonlocal forced, cut
         await done.wait()
         try:
             async with asyncio.timeout(SETTLE_AFTER):
@@ -566,6 +567,12 @@ async def run_cli(argv, stdin_text, work, env=None, on_line=None, steer=None, fi
         except TimeoutError:
             forced = True
             await terminate(proc)
+        try:
+            async with asyncio.timeout(5):
+                await asyncio.shield(reading)
+        except TimeoutError:
+            forced = cut = True
+            reading.cancel()
 
     async def feed():
         try:
@@ -592,9 +599,14 @@ async def run_cli(argv, stdin_text, work, env=None, on_line=None, steer=None, fi
                 except Exception:  # The live view never takes a turn down.
                     logging.getLogger('frontier.broker').exception('live view line failed')
 
+    reading = asyncio.ensure_future(asyncio.gather(feed(), pump(proc.stdout, out), pump(proc.stderr, err)))
     settling = asyncio.create_task(settle())
     try:
-        await asyncio.gather(feed(), pump(proc.stdout, out), pump(proc.stderr, err))
+        try:
+            await reading
+        except asyncio.CancelledError:
+            if not cut:
+                raise
         await proc.wait()
     finally:
         settling.cancel()

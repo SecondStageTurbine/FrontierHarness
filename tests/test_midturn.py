@@ -45,6 +45,11 @@ def test_a_codex_that_finishes_its_turn_but_never_exits_is_stopped_and_its_turn_
     script.write_text('import sys, time\nsys.stdin.read()\nprint(\'{"type":"turn.completed","usage":{}}\', flush=True)\ntime.sleep(600)\n', encoding='utf-8')
     code, out, _ = asyncio.run(asyncio.wait_for(run_cli([sys.executable, str(script)], 'go', str(tmp_path), finished=broker.codex_turn_completed), 20))
     assert code == 0 and 'turn.completed' in out
+    # It exits, but a daemon it started keeps its output open.
+    script.write_text('import subprocess, sys\nsys.stdin.read()\nsubprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])\n'
+                      'print(\'{"type":"turn.completed","usage":{}}\', flush=True)\n', encoding='utf-8')
+    code, out, _ = asyncio.run(asyncio.wait_for(run_cli([sys.executable, str(script)], 'go', str(tmp_path), finished=broker.codex_turn_completed), 30))
+    assert code == 0 and 'turn.completed' in out
 
 
 def running_session(tmp_path):
