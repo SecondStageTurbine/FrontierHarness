@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "desktop",
-  "description": "Frontier's own loopback UI may open the native project folder picker, check for and install updates, restart the app, post desktop notifications, and run terminals in the project folder, and open panels in their own windows.",
+  "description": "Frontier's own loopback UI may open the native project folder picker, check for and install updates, restart the app, post desktop notifications, and run terminals in the project folder, open files and folders an agent links, and open panels in their own windows.",
   "windows": [
     "main",
     "popout-*"
@@ -24,6 +24,7 @@
     "allow-pty-resize",
     "allow-pty-close",
     "allow-open-with",
+    "allow-open-path",
     "allow-keep-awake",
     "allow-pop-out"
   ]

@@ -321,6 +321,16 @@ fn main() {
 mod tests {
     use super::{browser_link,runnable};
     #[test]
+    fn every_command_is_granted_to_the_page() {
+        // The page is a remote origin to Tauri: a command missing from build.rs or the capability is refused at runtime.
+        let main = include_str!("main.rs"); let build = include_str!("../build.rs"); let caps = include_str!("../capabilities/desktop.json");
+        let start = main.find(concat!("generate_handler", "![")).unwrap() + 18; let list = &main[start..start + main[start..].find(']').unwrap()];
+        for name in list.split(',').map(str::trim) {
+            assert!(build.contains(&format!("\"{name}\"")), "{name} missing from build.rs");
+            assert!(caps.contains(&format!("\"allow-{}\"", name.replace('_', "-"))), "{name} missing from capabilities/desktop.json");
+        }
+    }
+    #[test]
     fn a_linked_program_or_script_is_only_shown_not_run() {
         for p in ["C:/x/setup.EXE","a/run.bat","b.ps1","c.lnk","d.py"] { assert!(runnable(std::path::Path::new(p)),"{p}"); }
         for p in ["C:/x/clip.mp4","notes.md","report.pdf","folder"] { assert!(!runnable(std::path::Path::new(p)),"{p}"); }
