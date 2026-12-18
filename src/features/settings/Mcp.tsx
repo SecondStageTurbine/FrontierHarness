@@ -18,6 +18,7 @@ const CATALOG:{name:string;title:string;blurb:string;command:string;args:string;
  {name:'fetch',title:'Fetch',blurb:'Fetch a URL and hand the page to the agent as text. Needs uv.',command:'uvx',args:'mcp-server-fetch',env:''},
  {name:'memory',title:'Memory',blurb:'A knowledge graph the agent can write to and read back across turns.',command:'npx',args:'-y @modelcontextprotocol/server-memory',env:''},
  {name:'sequential-thinking',title:'Sequential thinking',blurb:'A scratchpad tool for step-by-step reasoning.',command:'npx',args:'-y @modelcontextprotocol/server-sequential-thinking',env:''},
+ {name:'outlook',title:'Outlook',blurb:'Mail, calendar and contacts in Outlook or Microsoft 365. First use: ask the agent to call its login tool, or run npx @softeria/ms-365-mcp-server --login, and sign in with the code. Add --org-mode for a work or school account.',command:'npx',args:'-y @softeria/ms-365-mcp-server@0.207.0 --preset outlook',env:''},
  {name:'context7',title:'Context7 docs',blurb:'Current library documentation looked up by name.',command:'npx',args:'-y @upstash/context7-mcp',env:''},
 ];
 const blank:Form={name:'',transport:'stdio',command:'',args:'',env:'',url:'',enabled:true};
