@@ -20,4 +20,9 @@ test('a web link in an agent reply asks for a new window, so the desktop app sen
  await expect(web).toHaveAttribute('href','https://example.com/docs');
  // A link inside the page is not a web address, and stays where it is.
  await expect(page.locator('.agent-turn a',{hasText:'this section'})).not.toHaveAttribute('target','_blank');
+ // A file or folder the agent made keeps its path and opens on this computer (the desktop app does that; a browser says so).
+ await expect(page.locator('.agent-turn a',{hasText:'the clip'})).toHaveAttribute('title','Open C:\\Videos\\my clip.mp4');
+ await expect(page.locator('.agent-turn a',{hasText:'the folder'})).toHaveAttribute('title','Open C:\\Users\\me\\Out Folder');
+ await page.locator('.agent-turn a',{hasText:'the clip'}).click();
+ await expect(page.getByRole('status')).toContainText('open it there');
 });

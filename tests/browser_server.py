@@ -17,7 +17,7 @@ class AskingAgent(ScriptedAgent):
     """Answers 'Done.', except a message containing 'ask me' raises a question card and waits for the answer."""
     async def invoke_agent(self, tenant_id, config, prompt, mode, root, extras=None):
         if 'link me' in prompt.split('USER:')[-1].lower():
-            return AgentResult('Read [the docs](https://example.com/docs) or [this section](#top).', 1, 1)
+            return AgentResult('Read [the docs](https://example.com/docs) or [this section](#top). See [the clip](file:///C:/Videos/my%20clip.mp4) in [the folder](<C:\\Users\\me\\Out Folder>).', 1, 1)
         if 'run my tests' in prompt.split('USER:')[-1].lower() and (extras or {}).get('approval'):
             # A permission card for one shell command, as Claude raises under Edit files.
             approval = extras['approval']

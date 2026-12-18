@@ -102,6 +102,32 @@ fn open_with(tool: String, path: String) -> Result<(),String> {
     Ok(())
 }
 
+/// A file or folder an agent linked in its reply: a folder opens in the file manager, a file in the
+/// program the user set for its type. Something that would run (a program, a script, a shortcut) is
+/// only shown in its folder, so a link in a reply can never start code.
+const RUNNABLE: &[&str] = &["exe","com","bat","cmd","ps1","psm1","psd1","vbs","vbe","js","jse","wsf","wsh","msi","msp","msix","appx","appinstaller","scr","pif","lnk","url","hta","cpl","jar","reg","application","appref-ms","msc","dll","sys","inf","scf","gadget","sh","command","app","desktop","run","bin","py","pyw"];
+fn runnable(path: &Path) -> bool { path.extension().and_then(|e|e.to_str()).is_some_and(|e| RUNNABLE.contains(&e.to_ascii_lowercase().as_str())) }
+#[tauri::command]
+fn open_path(path: String) -> Result<(),String> {
+    let target = Path::new(&path);
+    if !target.exists() { return Err(format!("{path} is not there.")); }
+    let reveal = target.is_file() && runnable(target);
+    let mut command = if cfg!(windows) {
+        let mut c=Command::new("explorer.exe");
+        if reveal { c.arg(format!("/select,{path}")); } else { c.arg(&path); } c
+    } else if cfg!(target_os="macos") {
+        let mut c=Command::new("open"); if reveal { c.arg("-R"); } c.arg(&path); c
+    } else {
+        let mut c=Command::new("xdg-open"); c.arg(if reveal { target.parent().unwrap_or(target) } else { target }); c
+    };
+    #[cfg(windows)]
+    command.creation_flags(0x08000000);
+    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    // explorer.exe exits 1 even when it opened the window, so its exit code says nothing.
+    std::thread::spawn(move || { let _ = command.status(); });
+    Ok(())
+}
+
 /// Links reach the app from agents and web pages, so only web and mail addresses leave it: never a
 /// file path or some other program's URL scheme.
 fn browser_link(url: &tauri::Url) -> bool { matches!(url.scheme(), "http" | "https" | "mailto") }
@@ -260,7 +286,7 @@ fn main() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_notification::init())
         .manage(Ptys(Mutex::new(HashMap::new())))
-        .invoke_handler(tauri::generate_handler![pty_open,pty_write,pty_resize,pty_close,open_with,keep_awake,pop_out])
+        .invoke_handler(tauri::generate_handler![pty_open,pty_write,pty_resize,pty_close,open_with,open_path,keep_awake,pop_out])
         .setup(|app| {
             let data = app.path().app_local_data_dir()?;
             std::fs::create_dir_all(&data)?;
@@ -293,7 +319,12 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::browser_link;
+    use super::{browser_link,runnable};
+    #[test]
+    fn a_linked_program_or_script_is_only_shown_not_run() {
+        for p in ["C:/x/setup.EXE","a/run.bat","b.ps1","c.lnk","d.py"] { assert!(runnable(std::path::Path::new(p)),"{p}"); }
+        for p in ["C:/x/clip.mp4","notes.md","report.pdf","folder"] { assert!(!runnable(std::path::Path::new(p)),"{p}"); }
+    }
     #[test]
     fn only_web_and_mail_links_leave_the_app() {
         for url in ["https://example.com/a?b=1&c=2","http://localhost:3000/","mailto:a@example.com"] { assert!(browser_link(&url.parse().unwrap()),"{url}"); }
