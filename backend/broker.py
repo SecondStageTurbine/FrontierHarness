@@ -893,6 +893,15 @@ def read_opencode(out, err, provider):
     session = next((e.get('sessionID') for e in opencode_events(out) if e.get('sessionID')), None)
     return AgentResult(text, input_tokens or None, output_tokens or None, session_id=session)
 
+def dsh_credential_hint():
+    """Why DeepSeek Harness headless had no credential. Without the npm copy, turns run on the desktop app's built-in copy, which cannot use the sign-in."""
+    if locate('deepseek_harness') is None:
+        return ('DeepSeek Harness headless has no credential. Frontier is running the copy built into the DeepSeek Harness app, which cannot use your DeepSeek sign-in. '
+                'Install the npm copy (npm install -g @deepseek-ai/dsh@0.2.0-rc.2), then set agent-default-model to provider deepseek-account in ~/.dsh/profiles/headless/cordis.patch.yml.')
+    return ('DeepSeek Harness headless has no credential. Its headless profile is separate from the app: in ~/.dsh/profiles/headless/cordis.patch.yml set agent-default-model '
+            'to provider deepseek-account (your sign-in), or give the deepseek-official route a DeepSeek API key.')
+
+
 def read_output(provider, code, out, err, prompt, final):
     """The reply from a finished tool run, or the ProviderError saying why there is none."""
     if provider == 'claude_cli':
@@ -905,8 +914,8 @@ def read_output(provider, code, out, err, prompt, final):
             reasons = [e.get('reason') for e in events if e.get('type') == 'status' and e.get('phase') == 'turn_end']
             reason = reasons[-1] if reasons else None
             error = reason.get('error') if isinstance(reason, dict) else None
-            if isinstance(error, dict) and error.get('code') == 'MISSING_CREDENTIAL':
-                raise ProviderError('DeepSeek Harness headless has no credential. Its headless profile is separate from the app: in ~/.dsh/profiles/headless/cordis.patch.yml set agent-default-model to provider deepseek-account (your sign-in), or give the deepseek-official route a DeepSeek API key.')
+            if isinstance(error, dict) and error.get('code') in ('MISSING_CREDENTIAL', 'ACCOUNT_SIGN_IN_REQUIRED'):
+                raise ProviderError(dsh_credential_hint())
             if is_exhausted(strip_echo(out, prompt), err):
                 raise exhausted_error(provider)
             raise cli_exit_error(provider, code, strip_echo(out, prompt), err)

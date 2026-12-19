@@ -61,11 +61,16 @@ def test_headless_reports_missing_terminal_event(tmp_path):
         read_output('deepseek_harness', 0, '{"type":"text","text":"partial"}', '', '', tmp_path/'final')
 
 
-def test_headless_missing_credential_names_its_own_configuration(tmp_path):
-    event = {'type': 'status', 'phase': 'turn_end', 'reason': {'kind': 'error', 'error': {'code': 'MISSING_CREDENTIAL', 'message': 'private detail'}}}
+@pytest.mark.parametrize('code', ['MISSING_CREDENTIAL', 'ACCOUNT_SIGN_IN_REQUIRED'])
+def test_headless_missing_credential_names_its_own_configuration(tmp_path, monkeypatch, code):
+    event = {'type': 'status', 'phase': 'turn_end', 'reason': {'kind': 'error', 'error': {'code': code, 'message': 'private detail'}}}
+    monkeypatch.setattr(broker, 'locate', lambda provider: 'C:/npm/dsh.cmd')
     with pytest.raises(ProviderError, match='DeepSeek API key') as stopped:
         read_output('deepseek_harness', 1, json.dumps(event), '', 'prompt', tmp_path/'final')
     assert 'private detail' not in str(stopped.value)
+    monkeypatch.setattr(broker, 'locate', lambda provider: None)  # Only the desktop app's built-in copy is there.
+    with pytest.raises(ProviderError, match='npm install -g @deepseek-ai/dsh'):
+        read_output('deepseek_harness', 1, json.dumps(event), '', 'prompt', tmp_path/'final')
 
 
 @pytest.mark.asyncio
