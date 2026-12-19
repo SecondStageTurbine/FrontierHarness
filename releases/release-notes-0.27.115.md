@@ -1,0 +1,3 @@
+## Frontier 0.27.115
+
+- **"nothing to do" no longer lands in Slack.** It is Frontier's own signal for "the follow-up check found no work", and was meant to stay inside Frontier. It still reached Slack three ways: posted to messages that arrived while the follow-up ran, posted when a note like "Requested codex; used Haiku" came first, and posted when an agent, copying its own history, answered a person with it. A reply that is only "nothing to do" is now posted to no thread, including through the agent's slack_reply tool. A reply that starts with it and goes on ("Nothing to do. PR 7 waits on review.") posts just the rest. Agents are also told never to answer a person with it.
