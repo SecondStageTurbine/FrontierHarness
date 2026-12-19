@@ -108,7 +108,7 @@ def test_codex_disables_daybreak_only_for_astra(tmp_path, mode, extras):
     from backend.broker import agent_argv
     argv = lambda model: agent_argv('codex_cli', ['codex'], model, mode, tmp_path, tmp_path/'final', extras)
     has_override = lambda args: any(args[i:i + 2] == ['-c', 'daybreak=false'] for i in range(len(args) - 1))
-    assert has_override(argv('gpt-6-astra'))
+    assert has_override(argv('gpt-6-astra')) and has_override(argv('gpt-6.3-astra'))
     assert not has_override(argv('gpt-6-sol'))
 
 
@@ -119,7 +119,7 @@ def test_a_codex_agents_daybreak_switch_reaches_the_command_line(tmp_path):
     pairs = lambda args: [args[i + 1] for i in range(len(args) - 1) if args[i] == '-c' and args[i + 1].startswith('daybreak=')]
     assert pairs(argv('gpt-6-sol', True)) == ['daybreak=true'] and pairs(argv('gpt-6-sol', False)) == ['daybreak=false']
     assert pairs(argv('gpt-6-sol', None)) == []  # Left to the tool's own config.
-    assert pairs(argv('gpt-6-astra', True)) == ['daybreak=false']  # Astra refuses Daybreak whatever the switch says.
+    assert pairs(argv('gpt-6-astra', True)) == pairs(argv('gpt-6.3-astra', True)) == ['daybreak=false']  # Astra refuses Daybreak whatever the switch says.
     with pytest.raises(ValueError):
         ModelConfig(name='Opus', provider='claude_cli', model_name='opus', daybreak=True)
 
