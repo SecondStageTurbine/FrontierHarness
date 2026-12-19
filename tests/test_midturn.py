@@ -140,23 +140,22 @@ def test_slack_mid_turn_is_handed_to_a_claude_turn_and_answered_in_its_thread(tm
         pass
 
 
-def test_slack_mid_turn_waits_with_one_note_when_the_turn_cannot_take_it(tmp_path):
+def test_slack_mid_turn_waits_with_eyes_and_no_note_when_the_turn_cannot_take_it(tmp_path):
     store, runner, session = slack_session(tmp_path, steerable=False)
     history = [{'ts': '105.0', 'user': 'UNELSON', 'text': 'what are you on?'}]
     posted, reacted = tick_with(store, runner, session, history)
-    assert reacted == ['105.0'] and len(posted) == 1 and posted[0]['thread_ts'] == '105.0'
-    assert '<@UNELSON> mid-turn (Claude has been working' in posted[0]['text'] and 'queued' in posted[0]['text']
+    assert reacted == ['105.0'] and not posted  # 👀 says it was seen; a "queued" line per message flooded busy threads.
     s = store.get('tenant-a', 'sessions', session['id'])
     assert s['slack']['since'] == '100.0' and s['slack']['acked'] == ['105.0']  # Still to be taken when the turn ends.
     posted, _ = tick_with(store, runner, session, history)
-    assert not posted  # One note per message, not one per tick.
+    assert not posted
 
 
-def test_a_long_backlog_is_noted_once_not_once_per_tick(tmp_path):
+def test_a_long_backlog_waits_quietly_and_in_order(tmp_path):
     store, runner, session = slack_session(tmp_path, steerable=False)
     history = [{'ts': f'{101 + i}.0', 'user': 'UNELSON', 'text': f'question {i}'} for i in range(60)]
     posted, _ = tick_with(store, runner, session, history)
-    assert len(posted) == 60
+    assert not posted and len(store.get('tenant-a', 'sessions', session['id'])['slack']['acked']) == 60
     posted, _ = tick_with(store, runner, session, history)
     assert not posted
 

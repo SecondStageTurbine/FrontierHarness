@@ -299,7 +299,8 @@ async def still_unanswered(store, tenant_id, session, client, headers):
 
 async def during(store, runner, tenant_id, session, client, headers):
     """A turn is running. A Claude turn is handed each new message, to answer in its thread at once and carry on;
-    otherwise each gets 👀 and one line saying it waits, and is taken, in order, when the turn ends."""
+    otherwise each gets 👀 and is taken, in order, when the turn ends. The 👀 is the whole acknowledgement: a line per
+    waiting message filled busy threads with "your message is queued" notes."""
     await still_unanswered(store, tenant_id, session, client, headers)
     session = store.get(tenant_id, 'sessions', session['id'])
     handing = True
@@ -316,12 +317,6 @@ async def during(store, runner, tenant_id, session, client, headers):
             session['slack'].setdefault('midturn', []).append({'ts': thread, 'user': message.get('user'), 'at': time.time()})
         else:
             handing = False
-            running = next((m for m in reversed(session['messages']) if m['role'] == 'assistant' and m['status'] == 'running'), {})
-            minutes = minutes_since(running.get('created_at'))
-            note = (f'{mention_of(listen, message.get("user"))}mid-turn ({running.get("model_name") or "an agent"} has been working '
-                    f'{minutes} min); your message is queued and will be answered when it finishes.' if minutes is not None else
-                    f'{mention_of(listen, message.get("user"))}mid-turn; your message is queued and will be answered when it finishes.')
-            await call(client, headers, 'chat.postMessage', channel=listen['channel'], thread_ts=thread, text=PREFIX + note)
             session = store.get(tenant_id, 'sessions', session['id'])
             # Uncapped: a cap below the backlog dropped the oldest note, so every tick re-noted one message. step()
             # prunes it to the messages still waiting when the turn ends.
