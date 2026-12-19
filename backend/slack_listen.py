@@ -18,7 +18,10 @@ from . import adaptive
 # "Ready for PR/CI/merge" header) to pick packets up, and Frontier sessions listening on the channel skip
 # prefixed messages so a packet never starts a turn. Change the prefix only together with NC's filter.
 PREFIX = '🤖 Frontier: '
-NOTHING_TO_DO = re.compile(r'\W*nothing to do\b', re.I)  # A follow-through that found no work of its own posts nothing.
+NOTHING_TO_DO = re.compile(r'\W*nothing to do\b(?!\s+with)\W*', re.I)  # A follow-through that found no work of its own posts nothing.
+# "nothing to do" is Frontier's own signal, never an answer: agents that see it in the history start replying it to
+# people, and a sender in Slack reads it as a reply to their message. A reply that is only that is never posted anywhere.
+ONLY_NOTHING = re.compile(r'\W*nothing to do\W*$', re.I)
 NOTE_AFTER = 90  # Seconds a handed-in message may go unanswered before the sender is told it waits on a long step.
 MODEL_CUE = re.compile(r'\b(?:use|using|with|via|on|ask)\s+|\bmodel\s*[:=]\s*', re.I)
 ROUTED_ASSIGNMENT_CUE = re.compile(r'\b(?:is|was|has\s+been)\s+routed\s+to\s+', re.I)
@@ -239,7 +242,8 @@ def prompt(listen, message, midturn=False):
     return (head +
             'Act on it. Your final reply in this turn is posted back to the message\'s Slack thread for you, already '
             'mentioning the sender. To mention anyone else write <@USERID>; a plain @name notifies no one. '
-            f'so do not post it yourself, and never post a new top-level message in {place(listen)}.')
+            f'so do not post it yourself, and never post a new top-level message in {place(listen)}. Never answer a person with '
+            '"nothing to do": that is only for Frontier\'s own follow-up check, and the sender reads it as your answer.')
 
 
 def mention_of(listen, user):
@@ -334,6 +338,8 @@ async def reply(store, tenant_id, session, thread_ts, text):
     entry = threads.get(thread_ts)
     if not listen.get('channel') or entry is None:
         raise ValueError(f'This conversation was not handed a Slack thread {thread_ts}.')
+    if ONLY_NOTHING.match(text or ''):
+        return {'ok': True}  # Frontier's own signal, not an answer: the sender would read it as one.
     async with httpx.AsyncClient(timeout=20) as client:
         await call(client, credentials(store, tenant_id), 'chat.postMessage', channel=listen['channel'], thread_ts=thread_ts,
                    text=(PREFIX + mention_of(listen, entry.get('user')) + slack_markup(text))[:39000])
@@ -374,6 +380,10 @@ async def step(store, runner, tenant_id, session, client, headers):
         if reply_message and reply_message.get('status') == 'running':
             return await during(store, runner, tenant_id, session, client, headers)
         text = (reply_message or {}).get('content') or ''
+        done = bool(reply_message) and reply_message.get('status') == 'complete'
+        silent = done and bool(ONLY_NOTHING.match(text) or (pending.get('follow') and NOTHING_TO_DO.match(text)))
+        if done and not silent:
+            text = NOTHING_TO_DO.sub('', text, count=1) if NOTHING_TO_DO.match(text) else text  # "nothing to do. PR 7 waits on…": the rest is the answer.
         if not reply_message or reply_message.get('status') != 'complete':
             text = f'the turn {(reply_message or {}).get("status", "was lost")}' + (f': {reply_message["error"]}' if reply_message and reply_message.get('error') else '') + (f'\n\n{text}' if text else '')
         requested = pending.get('requested_model')
@@ -383,11 +393,11 @@ async def step(store, runner, tenant_id, session, client, headers):
                 used = reply_message.get('model_name') or used
             if used and requested.casefold() != used.casefold():
                 text = f'Requested {requested}; used {used}, the available model selected for this turn.\n\n{text}'
-        if not (pending.get('follow') and NOTHING_TO_DO.match(text)):
+        if not silent:
             await call(client, headers, 'chat.postMessage', channel=listen['channel'], thread_ts=pending['ts'], text=(PREFIX + mention_of(listen, pending.get('user')) + slack_markup(text))[:39000])
         for extra in listen.get('midturn') or []:
             # Handed in mid-turn but never answered with slack_reply: the turn's reply answers it too.
-            if not extra.get('answered') and extra['ts'] != pending['ts']:
+            if not silent and not extra.get('answered') and extra['ts'] != pending['ts']:
                 await call(client, headers, 'chat.postMessage', channel=listen['channel'], thread_ts=extra['ts'], text=(PREFIX + mention_of(listen, extra.get('user')) + slack_markup(text))[:39000])
         session = store.get(tenant_id, 'sessions', session['id'])
         for key in ('pending', 'midturn'):

@@ -84,6 +84,50 @@ def test_a_message_becomes_a_turn_and_the_reply_goes_to_its_thread(tmp_path):
     assert len(posted) == before and not store.get('tenant-a', 'sessions', session['id'])['slack'].get('follow')
 
 
+
+def test_nothing_to_do_never_reaches_slack(tmp_path):
+    """Frontier's follow-up signal is not an answer: it is posted to no thread, whichever turn says it."""
+    store = setup_store(tmp_path / 'state');runner = Runner(store)
+    project, session = open_project(store, runner, 'tenant-a', tmp_path)
+    store.put('tenant-a', 'mcp_servers', {'id': 's', 'name': 'slack', 'env': {'SLACK_MCP_XOXP_TOKEN': 'xoxp-1'}})
+    session['slack'] = {'channel': 'C1', 'name': 'agent-chat', 'user': 'UME', 'anyone': True, 'model_id': 'adaptive', 'mode': 'edit', 'since': '100.0'}
+    store.put('tenant-a', 'sessions', session)
+    posted, history = [], []
+
+    def slack(request):
+        method, params = request.url.path.rsplit('/', 1)[1], {k: v[0] for k, v in parse_qs(request.content.decode()).items()}
+        if method == 'chat.postMessage':
+            posted.append(params)
+        return httpx.Response(200, json={'ok': True, 'messages': history if method == 'conversations.history' else []})
+
+    def tick():
+        async def run():
+            async with httpx.AsyncClient(transport=httpx.MockTransport(slack)) as client:
+                await slack_listen.step(store, runner, 'tenant-a', store.get('tenant-a', 'sessions', session['id']), client, slack_listen.credentials(store, 'tenant-a'))
+        asyncio.run(run())
+
+    def answer(ts, reply, midturn=()):
+        history[:] = [{'ts': ts, 'user': 'UOTHER', 'text': 'release 16 needs your approvals'}]
+        tick()
+        s = store.get('tenant-a', 'sessions', session['id'])
+        s['slack']['midturn'] = [{'ts': t, 'user': 'UNC'} for t in midturn]
+        s['messages'][-1].update(status='complete', content=reply)
+        s['slack'].pop('follow', None)
+        store.put('tenant-a', 'sessions', s)
+        tick()
+
+    answer('101.0', 'nothing to do', midturn=['150.0'])  # Said to a person, and to a message handed in mid-turn.
+    assert posted == []
+    answer('102.0', '**Nothing to do.**')
+    assert posted == []
+    answer('103.0', 'Nothing to do. PR 7 waits on review.')  # The rest is the answer.
+    assert posted[-1]['text'] == '🤖 Frontier: <@UOTHER> PR 7 waits on review.'
+    answer('104.0', 'Nothing to do with the deploy; the test is flaky.')
+    assert posted[-1]['text'].endswith('Nothing to do with the deploy; the test is flaky.')
+    s = store.get('tenant-a', 'sessions', session['id']); s['slack']['midturn'] = [{'ts': '150.0', 'user': 'UNC'}]
+    assert asyncio.run(slack_listen.reply(store, 'tenant-a', s, '150.0', 'nothing to do')) == {'ok': True} and len(posted) == 2
+
+
 def test_a_stale_copy_from_the_tick_never_overwrites_newer_turns(tmp_path):
     store = setup_store(tmp_path / 'state');runner = Runner(store)
     project, session = open_project(store, runner, 'tenant-a', tmp_path)
