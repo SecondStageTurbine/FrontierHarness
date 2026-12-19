@@ -355,3 +355,31 @@ def test_a_person_resolves_to_their_direct_message_and_ambiguous_or_unknown_name
     assert slack_listen.place({'name': '@Nelson Rivera'}) == '@Nelson Rivera' and slack_listen.place({'name': 'ao'}) == '#ao'
     prompted = slack_listen.prompt({'name': '@Nelson Rivera', 'channel': 'DU1'}, {'ts': '1.0', 'user': 'U1', 'text': 'hi'})
     assert 'in @Nelson Rivera (DU1)' in prompted and '#@' not in prompted
+
+
+def test_a_backlog_in_one_thread_becomes_one_turn_with_each_messages_time(tmp_path):
+    """Hours of waiting messages, one turn each, answered yesterday's questions all morning: they go in together."""
+    store = setup_store(tmp_path / 'state');runner = Runner(store)
+    project, session = open_project(store, runner, 'tenant-a', tmp_path)
+    store.put('tenant-a', 'mcp_servers', {'id': 's', 'name': 'slack', 'env': {'SLACK_MCP_XOXC_TOKEN': 'xoxc-1', 'SLACK_MCP_XOXD_TOKEN': 'xoxd-1'}})
+    session['slack'] = {'channel': 'C1', 'name': 'agent-chat', 'user': 'UME', 'anyone': True, 'model_id': 'adaptive', 'mode': 'edit', 'since': '100.0'}
+    store.put('tenant-a', 'sessions', session)
+    history = [{'ts': '101.0', 'user': 'UME', 'text': 'tiles?'},
+               {'ts': '102.0', 'user': 'UNELSON', 'text': 'logs?', 'thread_ts': '101.0'},
+               {'ts': '103.0', 'user': 'UNELSON', 'text': 'build plan?', 'thread_ts': '101.0'},
+               {'ts': '104.0', 'user': 'UME', 'text': 'another thread'}]
+
+    def slack(request):
+        method = request.url.path.rsplit('/', 1)[1]
+        return httpx.Response(200, json={'ok': True, 'messages': history if method == 'conversations.history' else []})
+
+    async def tick():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(slack)) as client:
+            await slack_listen.step(store, runner, 'tenant-a', store.get('tenant-a', 'sessions', session['id']), client, slack_listen.credentials(store, 'tenant-a'))
+
+    asyncio.run(tick())
+    sent = runner.sent[0][0]
+    assert len(runner.sent) == 1 and all(t in sent for t in ('tiles?', 'logs?', 'build plan?', '3 messages waited', 'Jan 01 00:01Z'))
+    assert 'another thread' not in sent
+    s = store.get('tenant-a', 'sessions', session['id'])['slack']
+    assert s['since'] == '103.0' and s['pending']['ts'] == '101.0'

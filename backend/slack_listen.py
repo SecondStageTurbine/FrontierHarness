@@ -231,10 +231,26 @@ def requested_handoff(text, agents):
     return None
 
 
+def posted(ts):
+    """When a Slack message was sent, and how long ago: a backlog is answered as one, not as news."""
+    age = max(0, time.time() - float(ts))
+    return datetime.fromtimestamp(float(ts), timezone.utc).strftime('%b %d %H:%MZ') + (f', {age / 3600:.0f} h ago' if age >= 3600 else f', {age // 60:.0f} min ago')
+
+
+def batched(messages):
+    """Messages that waited in one thread (Frontier busy or closed) become one turn: one per turn cost a turn and a
+    reply each, hours late, for questions long since answered."""
+    if len(messages) == 1:
+        return messages[0]
+    return {**messages[-1], 'text': f'{len(messages)} messages waited here while Frontier was busy or closed. Answer them together in '
+            'one reply; one already dealt with needs a line saying so and where it stands now, not a full answer.\n\n' +
+            '\n\n'.join(f'<@{m.get("user")}> ({posted(m["ts"])}):\n{m["text"]}' for m in messages)}
+
+
 def prompt(listen, message, midturn=False):
     thread = message.get('thread_ts', message['ts'])
     where = f'a reply in the thread {thread} of' if thread != message['ts'] else 'a message in'
-    head = f'A Slack message, {where} {place(listen)} ({listen["channel"]}), from <@{message.get("user")}>:\n\n{message["text"]}\n\n'
+    head = f'A Slack message, {where} {place(listen)} ({listen["channel"]}), from <@{message.get("user")}>, sent {posted(message["ts"])}:\n\n{message["text"]}\n\n'
     if midturn:
         return (head + 'It arrived while you were working. Answer it now with the slack_reply tool, thread_ts '
                 f'"{thread}": what you are on and when it will be done, or whatever it asks. Then carry on, changing course if it '
@@ -413,6 +429,14 @@ async def step(store, runner, tenant_id, session, client, headers):
             store.put(tenant_id, 'sessions', session)
         return
     message = fresh[0]
+    thread = message.get('thread_ts', message['ts'])
+    if not requested_handoff(message['text'], runner.agents(tenant_id)):
+        batch = []
+        for m in fresh:  # A prefix only: 'since' is one mark, so a message from another thread ends the batch.
+            if m.get('thread_ts', m['ts']) != thread or requested_handoff(m['text'], runner.agents(tenant_id)):
+                break
+            batch.append(m)
+        message = batched(batch)
     listen['since'] = message['ts']
     listen['acked'] = [t for t in listen.get('acked') or [] if float(t) > float(message['ts'])]
     listen.pop('midturn', None)
