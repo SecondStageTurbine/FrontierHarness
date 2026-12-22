@@ -436,13 +436,31 @@ def test_a_track_record_moves_a_profile_and_resets_with_a_new_model(tmp_path):
     record_outcome(store, 'tenant-a', model, done=2, fixes=2)
     record_outcome(store, 'tenant-a', model, failed=2, overflows=1)
     records = {r['id']: r for r in store.list('tenant-a', TRACK_KIND)}
+    assert profile({**model, 'track': track_for(model, records)})['coding'] == plain['coding']  # Five tasks are still too few to move it.
+    record_outcome(store, 'tenant-a', model, failed=8)
+    records = {r['id']: r for r in store.list('tenant-a', TRACK_KIND)}
     track = track_for(model, records)
-    assert describe_track(track) == 'track record: 1 of 5 tasks accepted first time, 2 failed, 1 ran out of context'
+    assert describe_track(track) == 'track record: 1 of 13 tasks accepted first time, 10 failed, 1 ran out of context'
     assert profile({**model, 'track': track})['coding'] == plain['coding'] - 2
     assert profile({**model, 'track': track, 'capabilities': {'coding': 9}})['coding'] == 9  # The user's word still wins.
     assert track_for({**model, 'model_name': 'opencode/other'}, records) is None  # A new model starts clean.
-    clean = {'done': 4, 'failed': 0, 'fixes': 0, 'model_name': model['model_name']}
+    clean = {'done': 14, 'failed': 0, 'fixes': 0, 'model_name': model['model_name']}
     assert profile({**model, 'track': clean})['coding'] == plain['coding']  # A clean record never lifts it: that loop crowded out every stronger agent.
+
+def test_a_track_record_is_judged_against_a_prior_and_fades_with_age():
+    from datetime import datetime, timedelta, timezone
+    from backend.adaptive import TRACK_MINIMUM, aged, track_shift
+    now = datetime.now(timezone.utc)
+    stamp = lambda days: (now - timedelta(days=days)).isoformat()
+    # The minimum: a run of failures too short to be a pattern (the three sign-in errors that once cost DeepSeek two points).
+    assert track_shift({'done': 0, 'failed': TRACK_MINIMUM - 1, 'fixes': 0, 'updated_at': stamp(0)}) == 0
+    # The prior: 3 clean in 12 is a raw rate of 0.25, which alone would be -2; with the prior it is -1.
+    assert track_shift({'done': 3, 'failed': 9, 'fixes': 0, 'updated_at': stamp(0)}) == -1
+    assert track_shift({'done': 0, 'failed': 30, 'fixes': 0, 'updated_at': stamp(0)}) == -2
+    # Aging: the same thirty failures, a month old, are forgotten without the agent running again.
+    old = {'done': 0, 'failed': 30, 'fixes': 0, 'updated_at': stamp(28)}
+    assert round(aged(old, now)['failed']) == 2 and track_shift(old) == 0
+    assert aged({'done': 3}, now) == {'done': 3}  # A record with no timestamp is left as it is.
 
 
 @pytest.mark.asyncio

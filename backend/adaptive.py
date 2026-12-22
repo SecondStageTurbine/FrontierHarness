@@ -15,6 +15,7 @@ agent with a structured handoff when the attempt failed or the agent said it cou
 import asyncio
 import json
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 
 import httpx
@@ -85,12 +86,28 @@ FAMILY_PROFILES = [
 # lead asked for, context overflows, and Adaptive turns that completed or had to escalate. It is kept
 # per model row and model identifier, so changing a row's model starts its record again.
 TRACK_KIND = 'track_records'
-TRACK_MINIMUM = 3  # Tasks before the record moves a profile; fewer say too little.
+TRACK_MINIMUM = 10  # Tasks before the record moves a profile; fewer say too little.
+TRACK_PRIOR = 10  # Imagined tasks at the baseline first-time rate, so a short run of bad luck cannot swing the shift.
+TRACK_BASELINE = 0.7
+TRACK_HALF_LIFE_DAYS = 7  # A record's counts halve for each week since it was written, so an old streak fades.
 
 
 def track_for(model, records):
     record = records.get(model['id'])
     return record if record and record.get('model_name') == model.get('model_name') else None
+
+
+def aged(track, now=None):
+    """A record with its counts faded by age. Read as well as written, so an agent that stopped being picked
+    because of a bad streak still gets the streak forgotten and can be tried again."""
+    try:
+        then = datetime.fromisoformat(track['updated_at'])
+    except (KeyError, TypeError, ValueError):
+        return track or {}
+    then = then if then.tzinfo else then.replace(tzinfo=timezone.utc)
+    days = max(0, ((now or datetime.now(timezone.utc)) - then).total_seconds() / 86400)
+    fade = 0.5 ** (days / TRACK_HALF_LIFE_DAYS)
+    return {**track, **{key: track.get(key, 0) * fade for key in ('done', 'failed', 'fixes', 'overflows')}}
 
 
 def record_outcome(store, tenant_id, model, **counts):
@@ -99,16 +116,17 @@ def record_outcome(store, tenant_id, model, **counts):
         row = track_for(model, {model['id']: store.get(tenant_id, TRACK_KIND, model['id'])}) or {}
     except Exception:
         row = {}
-    row = {'done': 0, 'failed': 0, 'fixes': 0, 'overflows': 0, **row, 'id': model['id'], 'model_name': model.get('model_name')}
+    row = {'done': 0, 'failed': 0, 'fixes': 0, 'overflows': 0, **aged(row), 'id': model['id'], 'model_name': model.get('model_name')}
     for key, value in counts.items():
         row[key] = row.get(key, 0) + value
+    row.update({key: round(row[key], 2) for key in ('done', 'failed', 'fixes', 'overflows')})  # Aging leaves crumbs.
     store.put(tenant_id, TRACK_KIND, row)
 
 
-def first_pass(track):
+def first_pass(track, now=None):
     """(tasks accepted without a fix, tasks attempted), from a record."""
-    tried = (track or {}).get('done', 0) + (track or {}).get('failed', 0)
-    return max(0, (track or {}).get('done', 0) - (track or {}).get('fixes', 0)), tried
+    track = aged(track, now)
+    return max(0, track.get('done', 0) - track.get('fixes', 0)), track.get('done', 0) + track.get('failed', 0)
 
 
 def track_shift(track):
@@ -118,21 +136,22 @@ def track_shift(track):
     and review too, the agent would then be sufficient for everything, win every turn on cost, and
     grow its record further."""
     clean, tried = first_pass(track)
-    if tried < TRACK_MINIMUM:
+    if round(tried) < TRACK_MINIMUM:  # Rounded: a record minutes old has faded a hair.
         return 0
     # ponytail: one shift for every skill; per-skill records (debugging vs review) if routing needs finer grain.
-    return max(-2, min(0, round((clean / tried - 0.7) * 5)))
+    return max(-2, min(0, round(((clean + TRACK_PRIOR * TRACK_BASELINE) / (tried + TRACK_PRIOR) - TRACK_BASELINE) * 5)))
 
 
 def describe_track(track):
     clean, tried = first_pass(track)
-    if not tried:
+    if round(tried) < 1:
         return 'no track record yet'
-    parts = [f'{clean} of {tried} tasks accepted first time']
-    if track.get('failed'):
-        parts.append(f'{track["failed"]} failed')
-    if track.get('overflows'):
-        parts.append(f'{track["overflows"]} ran out of context')
+    track = aged(track)
+    parts = [f'{round(clean)} of {round(tried)} tasks accepted first time']
+    if round(track.get('failed', 0)):
+        parts.append(f'{round(track["failed"])} failed')
+    if round(track.get('overflows', 0)):
+        parts.append(f'{round(track["overflows"])} ran out of context')
     return 'track record: ' + ', '.join(parts)
 
 
