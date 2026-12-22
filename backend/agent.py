@@ -1388,8 +1388,8 @@ class AgentRunner:
             if result is None and error:
                 status = 'failed'
             for attempt in attempts if adaptive_turn else []:
-                # An Adaptive turn that had to escalate counts against the agent that struggled.
-                if attempt['outcome'] != 'out of usage' and any(m['id'] == attempt['id'] for m in self.store.list(tenant_id, 'models')):
+                # An Adaptive turn that had to escalate counts against the agent that struggled; one that never ran (a missing sign-in) says nothing about it.
+                if attempt['outcome'] not in ('out of usage', 'could not run') and any(m['id'] == attempt['id'] for m in self.store.list(tenant_id, 'models')):
                     adaptive.record_outcome(self.store, tenant_id, self.store.get(tenant_id, 'models', attempt['id']),
                                             **({'done': 1} if attempt['outcome'] == 'completed' else {'failed': 1}))
         except asyncio.CancelledError:

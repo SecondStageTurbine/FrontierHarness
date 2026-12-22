@@ -94,7 +94,7 @@ async def test_headless_is_only_a_full_auto_single_agent_candidate(tmp_path):
 def test_routing_judges_headless_by_the_model_its_profile_names(tmp_path, monkeypatch):
     monkeypatch.setattr(adaptive.Path, 'home', lambda: tmp_path)
     row = {'id': 'dsh', 'name': 'DeepSeek Harness', 'provider': 'deepseek_harness', 'model_name': 'headless'}
-    assert adaptive.profile(row)['cost_class'] == 'high'  # No profile patch: the conservative default.
+    assert adaptive.profile(row)['cost_class'] == 'low'  # No profile patch: DeepSeek is cheap by default.
     patch = tmp_path/'.dsh'/'profiles'/'headless'/'cordis.patch.yml'
     patch.parent.mkdir(parents=True)
     patch.write_text('- id: agent-default-model\n  config:\n    provider: deepseek-account\n    model: deepseek-flash\n', encoding='utf-8')
