@@ -1,0 +1,3 @@
+## Frontier 0.27.123
+
+- **Frontier keeps answering while it is busy with large conversations.** Opening a conversation of many megabytes makes the backend load and send the whole thing, and several such requests at once queue up behind one another. The live-activity stream of every open conversation waited in that same queue on the one thread that accepts connections, so until the queue drained Frontier answered nothing at all, and a remote address in front of it showed a 502. The stream now does its reading on a worker thread, so new connections are accepted throughout. Large conversations are still slow to open; that is a separate change.

@@ -197,3 +197,22 @@ def test_dictation_refuses_a_model_that_cannot_transcribe(tmp_path):
         m=c.post(f'/api/t/{t}/models',json={'name':'Claude','provider':'claude_cli','model_name':'opus'}).json()['id']
         response=c.post(f'/api/t/{t}/transcribe',data={'model_id':m},files={'file':('speech.webm',b'not audio','audio/webm')})
         assert response.status_code==422 and 'compatible' in response.json()['detail']
+
+
+def test_the_live_stream_reads_the_store_off_the_event_loop(tmp_path):
+    # On the loop, a wait for the store's lock behind slow requests stops the server accepting anything at all.
+    import threading
+    with TestClient(create_app(str(tmp_path/'state'),ScriptedAgent())) as c:
+        t=setup(c);a=agent(c,t);root=tmp_path/'work';root.mkdir()
+        p=c.post(f'/api/t/{t}/projects',json={'name':'P','root':str(root)}).json()
+        s=c.post(f'/api/t/{t}/projects/{p["id"]}/sessions',json={}).json()
+        route=f'/api/t/{t}/projects/{p["id"]}/sessions/{s["id"]}'
+        c.post(route+'/instructions',json={'content':'Do the thing.','model_id':a,'mode':'read'})
+        store=c.app.state.store;events=store.events;threads=set()
+        def watched(*args):
+            threads.add(threading.current_thread().name)
+            return events(*args)
+        store.events=watched
+        with c.stream('GET',route+'/events') as stream:
+            assert 'event: done' in ''.join(stream.iter_text())
+        assert threads and all(name.startswith('asyncio_') for name in threads)

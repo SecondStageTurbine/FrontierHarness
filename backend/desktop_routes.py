@@ -1305,9 +1305,17 @@ def install_desktop_routes(app,store,runner,user,scoped,create_session):
 
     @app.get('/api/t/{tenant_id}/projects/{project_id}/sessions/{session_id}/events')
     async def session_events(tenant_id:str,project_id:str,session_id:str,request:Request,after:int=0):
-        """Live activity for one conversation. Closed when nothing in it is still working."""
-        scoped(request,tenant_id)
-        get_session(tenant_id,project_id,session_id)
+        """Live activity for one conversation. Closed when nothing in it is still working.
+
+        Everything here that reads the store runs on a worker thread. The store has one lock, and on the event loop
+        a wait for it behind slow requests stops the whole server answering, which a proxy in front reports as a 502."""
+        def allowed():
+            scoped(request,tenant_id)
+            get_session(tenant_id,project_id,session_id)
+        await asyncio.to_thread(allowed)
+        def read(after):
+            scoped(request,tenant_id)  # Session expiry or revocation also terminates open streams.
+            return store.events(tenant_id,session_id,after)
         try:
             cursor=max(after,int(request.headers.get('last-event-id','0')))
         except ValueError:
@@ -1316,8 +1324,7 @@ def install_desktop_routes(app,store,runner,user,scoped,create_session):
             nonlocal cursor
             while not await request.is_disconnected():
                 try:
-                    scoped(request,tenant_id)  # Session expiry or revocation also terminates open streams.
-                    batch=store.events(tenant_id,session_id,cursor)
+                    batch=await asyncio.to_thread(read,cursor)
                     for event in batch:
                         cursor=event['seq']
                         yield f'id: {cursor}\ndata: {json.dumps(event)}\n\n'
