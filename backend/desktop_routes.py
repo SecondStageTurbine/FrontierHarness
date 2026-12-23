@@ -427,7 +427,7 @@ def install_desktop_routes(app,store,runner,user,scoped,create_session):
     def sessions(tenant_id:str,project_id:str,request:Request):
         scoped(request,tenant_id)
         store.get(tenant_id,'projects',project_id)
-        return [s for s in store.list(tenant_id,'sessions') if s['project_id']==project_id]
+        return store.project_sessions(tenant_id,project_id)
 
     @app.post('/api/t/{tenant_id}/projects/{project_id}/sessions')
     async def new_session(tenant_id:str,project_id:str,payload:SessionInput,request:Request):
@@ -469,12 +469,29 @@ def install_desktop_routes(app,store,runner,user,scoped,create_session):
         return session
 
     @app.get('/api/t/{tenant_id}/projects/{project_id}/sessions/{session_id}')
-    def session_detail(tenant_id:str,project_id:str,session_id:str,request:Request):
+    def session_detail(tenant_id:str,project_id:str,session_id:str,request:Request,tail:int|None=None):
+        """One conversation. With `tail`, only its last that many messages, and `message_count` for the rest: what the
+        conversation view asks for. ponytail: `context` is then measured on those messages alone, so it reads low for a
+        conversation with more than `tail` messages since its last summary; measure in SQL if the meter matters there."""
         scoped(request,tenant_id)
-        session=get_session(tenant_id,project_id,session_id)
+        if tail:
+            store.get(tenant_id,'projects',project_id)
+            session=store.session_window(tenant_id,session_id,tail)
+            if session['project_id']!=project_id:
+                raise TenantIsolationViolationException('Session is unavailable in this project.')
+        else:
+            session=get_session(tenant_id,project_id,session_id)
         # Encoded here, in the worker thread, not by FastAPI: its generic encoder walks every message and file diff in
         # pure Python on the event loop, and a long conversation re-read on each live event then froze every request.
         return Response(json.dumps({**session,'context':context_usage(session),'approvals':runner.pending(tenant_id,session_id)},default=str),media_type='application/json')
+
+    @app.get('/api/t/{tenant_id}/projects/{project_id}/sessions/{session_id}/changes/{change_id}')
+    def session_change(tenant_id:str,project_id:str,session_id:str,change_id:str,request:Request):
+        """One file change with its before and after text, which a conversation read by its tail leaves out."""
+        scoped(request,tenant_id)
+        if store.session_window(tenant_id,session_id,1)['project_id']!=project_id:
+            raise TenantIsolationViolationException('Session is unavailable in this project.')
+        return store.session_change(tenant_id,session_id,change_id)
 
     # ── Approvals: a running Claude turn asks through its permission tool, the user answers here ──
     @app.post('/internal/approvals')

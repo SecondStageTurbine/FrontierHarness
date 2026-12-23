@@ -32,7 +32,10 @@ export function Inspector({tab,onTab,onClose,project,session,filePath,fileLine,o
  const commands=session?.commands||[];
  useEffect(()=>setChangeId(''),[filePath,session?.id]);
  useEffect(()=>{void tree.refetch()},[changes.length]);
- const selected=changes.find(c=>c.id===changeId)||[...changes].reverse().find(c=>c.path===filePath)||changes.at(-1);
+ const listed=changes.find(c=>c.id===changeId)||[...changes].reverse().find(c=>c.path===filePath)||changes.at(-1);
+ // The conversation arrives without its files' text; the one change being looked at is read when it is shown.
+ const text=useResource<FileChange>(`/projects/${project.id}/sessions/${session?.id}/changes/${listed?.id}`,!!session&&!!listed?.text_omitted&&tab==='Changes');
+ const selected=listed?.text_omitted?(text.data?.id===listed.id?text.data:undefined):listed;
  return <aside className="context-inspector">
   <div className="inspector-tabs"><div className="inspector-tab-list" ref={tabList}>{(['Activity','Files','Changes','Terminal','Preview','Tasks','Turns'] as InspectorTab[]).map(t=><button key={t} className={tab===t?'selected':''} onClick={()=>onTab(t)}>{t}</button>)}</div>{!popped&&<button className="icon-button" title="Open this panel in its own window" aria-label="Pop out panel" onClick={()=>{void popOut(tab);onClose()}}><ExternalLink size={14}/></button>}<button className="icon-button" title="Close panel" aria-label="Close contextual panel" onClick={onClose}><X size={15}/></button></div>
   <div className="inspector-content">
@@ -52,9 +55,10 @@ export function Inspector({tab,onTab,onClose,project,session,filePath,fileLine,o
    {tab==='Changes'&&(!changes.length?<p className="inspector-empty">Files the agent writes in this conversation appear here, with what they looked like before.</p>:<>
     <div className="git-section-label turn-changes"><span>Turn changes</span><small>{changes.length}</small></div>
     <div className="change-picker">
-     <select aria-label="Changed file" value={selected?.id||''} onChange={e=>setChangeId(e.target.value)}>{changes.map(c=><option key={c.id} value={c.id}>{c.path} · {c.status}</option>)}</select>
+     <select aria-label="Changed file" value={listed?.id||''} onChange={e=>setChangeId(e.target.value)}>{changes.map(c=><option key={c.id} value={c.id}>{c.path} · {c.status}</option>)}</select>
      <button className="icon-button" title={split?'Single view':'Before and after'} aria-label="Toggle split view" onClick={()=>setSplit(!split)}>{split?<AlignLeft size={15}/>:<SplitSquareHorizontal size={15}/>}</button>
     </div>
+    {listed?.text_omitted&&!selected&&<p className="inspector-empty">{text.error?text.error.message:'Reading what this file held…'}</p>}
     {selected&&<><div className="diff-file-label"><span className={selected.status==='added'?'file-added':'file-modified'}>{selected.status[0].toUpperCase()}</span>{selected.path}<small>{selected.status}</small></div>
     {selected.text_dropped?<p className="inspector-empty">Frontier keeps file text for a conversation's last 20 turns only. This turn's files are listed, but not what they held.</p>
      :split&&selected.before!==null?<div className="split-diff"><div><span>Before</span><CodeView text={selected.before}/></div><div><span>After</span><CodeView text={selected.after||''}/></div></div>

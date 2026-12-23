@@ -1126,7 +1126,7 @@ dependencies = [
 
 [[package]]
 name = "frontier"
-version = "0.27.123"
+version = "0.27.124"
 dependencies = [
  "portable-pty",
  "serde",

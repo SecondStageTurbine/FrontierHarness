@@ -116,6 +116,59 @@ class Store:
                  'team_parent': r['team_parent'], 'messages': [{'role': r['role'], 'status': r['status'], 'content': r['content']}] if r['count'] else []}
                 for r in rows]
 
+    def session_window(self, tenant_id, session_id, tail):
+        """One session with only its last `tail` messages, and 'message_count' saying how many it has. Cut in SQL, where
+        the GIL is not held: decoding a 27 MB conversation and encoding it again for every viewer, on every live event,
+        left no time for anything else. The before and after text of changed files is left out too, marked
+        'text_omitted': twenty turns keep up to 2 MB of it each, which was most of what a tail weighed, and a viewer
+        reads one change at a time, from session_change."""
+        self.tenant_internal(tenant_id)
+        with self.db() as db:
+            row = db.execute("""SELECT json_remove(data,'$.messages') AS rest, json_array_length(data,'$.messages') AS count
+                FROM entities WHERE tenant_id=? AND kind='sessions' AND id=?""", (tenant_id, session_id)).fetchone()
+            if not row:
+                raise TenantIsolationViolationException('This resource is unavailable in the current workspace.')
+            count = row['count'] or 0
+            messages = db.execute("""SELECT json_remove(m.value,'$.changes') AS message, json_type(m.value,'$.changes') AS kind,
+                (SELECT json_group_array(json_set(c.value,'$.before',NULL,'$.after',NULL,'$.text_omitted',
+                        json_type(c.value,'$.before') IS 'text' OR json_type(c.value,'$.after') IS 'text'))
+                 FROM json_each(m.value,'$.changes') c) AS changes
+                FROM entities s, json_each(s.data,'$.messages') m
+                WHERE s.tenant_id=? AND s.kind='sessions' AND s.id=? AND m.key>=? ORDER BY m.key""",
+                                  (tenant_id, session_id, count - max(1, tail))).fetchall()
+        return {**json.loads(row['rest']), 'message_count': count,
+                'messages': [{**json.loads(m['message']), **({'changes': json.loads(m['changes'])} if m['kind'] == 'array' else {})} for m in messages]}
+
+    def session_change(self, tenant_id, session_id, change_id):
+        """One recorded file change of a session, with the text session_window leaves out."""
+        self.tenant_internal(tenant_id)
+        with self.db() as db:
+            row = db.execute("""SELECT c.value FROM entities s, json_each(s.data,'$.messages') m, json_each(m.value,'$.changes') c
+                WHERE s.tenant_id=? AND s.kind='sessions' AND s.id=? AND json_extract(c.value,'$.id')=? LIMIT 1""", (tenant_id, session_id, change_id)).fetchone()
+        if not row:
+            raise TenantIsolationViolationException('This resource is unavailable in the current workspace.')
+        return json.loads(row['value'])
+
+    def project_sessions(self, tenant_id, project_id):
+        """A project's sessions as a list shows them: no ledger or commands, 'message_count', and of the messages only
+        the last, without its file text. Everything a list needs, at a few kilobytes a session."""
+        self.tenant_internal(tenant_id)
+        with self.db() as db:
+            rows = db.execute("""SELECT json_remove(data,'$.messages','$.ledger','$.commands') AS rest, json_array_length(data,'$.messages') AS count,
+                json_remove(json_extract(data,'$.messages[#-1]'),'$.changes') AS last
+                FROM entities WHERE tenant_id=? AND kind='sessions' AND json_extract(data,'$.project_id')=? ORDER BY rowid DESC""",
+                              (tenant_id, project_id)).fetchall()
+        return [{**json.loads(r['rest']), 'commands': [], 'messages': [json.loads(r['last'])] if r['last'] else [], 'message_count': r['count'] or 0}
+                for r in rows]
+
+    def slack_listeners(self, tenant_id):
+        """Ids of the sessions listening to Slack, found in SQL: the listener looks every few seconds, and decoding
+        every conversation in the workspace to find the two that listen cost more than everything else it did."""
+        self.tenant_internal(tenant_id)
+        with self.db() as db:
+            return [r[0] for r in db.execute("""SELECT id FROM entities WHERE tenant_id=? AND kind='sessions'
+                AND json_extract(data,'$.slack.channel')<>'' AND NOT coalesce(json_extract(data,'$.archived'),0) ORDER BY rowid DESC""", (tenant_id,))]
+
     def turn_times(self, tenant_id):
         """(project_id, started, finished, status) for every agent turn, team workers' included, read in SQL."""
         self.tenant_internal(tenant_id)

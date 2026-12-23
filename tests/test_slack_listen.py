@@ -383,3 +383,81 @@ def test_a_backlog_in_one_thread_becomes_one_turn_with_each_messages_time(tmp_pa
     assert 'another thread' not in sent
     s = store.get('tenant-a', 'sessions', session['id'])['slack']
     assert s['since'] == '103.0' and s['pending']['ts'] == '101.0'
+
+
+def test_a_listening_conversation_hands_its_older_messages_to_archives_and_carries_on(tmp_path, monkeypatch):
+    monkeypatch.setattr(slack_listen, 'ROLL_AT', 10)
+    monkeypatch.setattr(slack_listen, 'ROLL_KEEP', 4)
+    store = setup_store(tmp_path / 'state');runner = Runner(store)
+    project, session = open_project(store, runner, 'tenant-a', tmp_path)
+    store.put('tenant-a', 'mcp_servers', {'id': 's', 'name': 'slack', 'env': {'SLACK_MCP_XOXC_TOKEN': 'xoxc-1', 'SLACK_MCP_XOXD_TOKEN': 'xoxd-1'}})
+    session['slack'] = {'channel': 'C1', 'name': 'agent-chat', 'user': 'UME', 'anyone': False, 'model_id': 'adaptive', 'mode': 'edit', 'since': '100.0'}
+    session['messages'] = [{'id': f'm{i}', 'role': 'user' if i % 2 == 0 else 'assistant', 'content': f'message {i}', 'status': 'complete',
+                            'created_at': f'2026-12-{10 + i // 10:02d}T00:00:00+00:00'} for i in range(25)]
+    session['native'] = {'provider': 'claude_cli', 'model_id': 'claude_cli', 'id': 'native-1', 'upto': 25}
+    store.put('tenant-a', 'sessions', session)
+
+    def slack(request):
+        if request.url.path.endswith('conversations.history'):
+            return httpx.Response(200, json={'ok': True, 'messages': [{'ts': '101.0', 'user': 'UME', 'text': 'next job'}]})
+        return httpx.Response(200, json={'ok': True, 'messages': []})
+
+    async def tick():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(slack)) as client:
+            await slack_listen.step(store, runner, 'tenant-a', {'id': session['id']}, client, slack_listen.credentials(store, 'tenant-a'))
+    asyncio.run(tick())
+    live = store.get('tenant-a', 'sessions', session['id'])
+    # The last four stay, the new turn lands on them, and the agent's own session still knows where it had read to.
+    assert [m['id'] for m in live['messages'][:4]] == ['m21', 'm22', 'm23', 'm24'] and len(live['messages']) == 6
+    assert live['native']['upto'] == 4 and live['slack']['pending']['message_id'] == live['messages'][-1]['id']
+    archives = sorted((s for s in store.list('tenant-a', 'sessions') if s.get('rolled_from') == session['id']), key=lambda s: s['created_at'])
+    assert [len(a['messages']) for a in archives] == [10, 10, 1] and all(a['archived'] and not a.get('slack') for a in archives)
+    assert [m['id'] for a in archives for m in a['messages']] == [f'm{i}' for i in range(21)]
+    assert archives[0]['name'].endswith('2026-12-10 to 2026-12-10')
+    assert store.slack_listeners('tenant-a') == [session['id']]  # The archives never listen.
+
+    # A summary's boundary is never archived away: the agent is sent the summary and what follows it.
+    live['messages'] = [{'id': f'n{i}', 'role': 'user', 'content': 'x', 'status': 'complete'} for i in range(12)]
+    live['summary'] = {'text': 'Earlier.', 'through': 'n2', 'count': 3}
+    rolled = slack_listen.roll_over(store, 'tenant-a', live)
+    assert rolled['messages'][0]['id'] == 'n2' and len(rolled['messages']) == 10
+
+
+def test_a_reply_in_a_thread_that_left_the_latest_messages_still_reaches_the_listener(tmp_path):
+    store = setup_store(tmp_path / 'state');runner = Runner(store)
+    project, session = open_project(store, runner, 'tenant-a', tmp_path)
+    store.put('tenant-a', 'mcp_servers', {'id': 's', 'name': 'slack', 'env': {'SLACK_MCP_XOXP_TOKEN': 'xoxp-1'}})
+    # A listener from before threads were followed: it has no 'threads' yet.
+    session['slack'] = {'channel': 'C1', 'name': 'd2', 'user': 'UME', 'anyone': True, 'model_id': 'adaptive', 'mode': 'edit', 'since': '100.0'}
+    store.put('tenant-a', 'sessions', session)
+    root = {'ts': '50.0', 'thread_ts': '50.0', 'user': 'UME', 'text': 'the long thread', 'latest_reply': '102.0'}
+    asked = []
+
+    def slack(request):
+        method, params = request.url.path.rsplit('/', 1)[1], {k: v[0] for k, v in parse_qs(request.content.decode()).items()}
+        asked.append((method, params.get('limit'), params.get('ts')))
+        if method == 'conversations.history':  # The thread's first message is far back: only the deep look finds it.
+            return httpx.Response(200, json={'ok': True, 'messages': [root] if params['limit'] == '999' else []})
+        if method == 'conversations.replies' and params['ts'] == '50.0':
+            return httpx.Response(200, json={'ok': True, 'messages': [root, {'ts': '102.0', 'thread_ts': '50.0', 'user': 'UNELSON', 'text': 'count accepted on 2852'}]})
+        if method == 'conversations.replies':
+            return httpx.Response(200, json={'ok': False, 'error': 'thread_not_found'})
+        return httpx.Response(200, json={'ok': True, 'messages': []})
+
+    def tick():
+        async def run():
+            async with httpx.AsyncClient(transport=httpx.MockTransport(slack)) as client:
+                await slack_listen.step(store, runner, 'tenant-a', {'id': session['id']}, client, slack_listen.credentials(store, 'tenant-a'))
+        asyncio.run(run())
+    tick()
+    assert len(runner.sent) == 1 and 'count accepted on 2852' in runner.sent[0][0]
+    listen = store.get('tenant-a', 'sessions', session['id'])['slack']
+    assert listen['threads'] == ['50.0'] and listen['since'] == '102.0'
+    # The deep look happens once, and a followed thread that was deleted never stops the channel being read.
+    live = store.get('tenant-a', 'sessions', session['id'])
+    live['messages'][-1].update(status='complete', content='nothing to do')
+    live['slack']['threads'] = ['50.0', '7.0']
+    store.put('tenant-a', 'sessions', live)
+    tick(); tick()
+    assert sum(1 for method, limit, _ in asked if method == 'conversations.history' and limit == '999') == 1
+    assert ('conversations.replies', '200', '7.0') in asked and not store.get('tenant-a', 'sessions', session['id'])['slack'].get('error')

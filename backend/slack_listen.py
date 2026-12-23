@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 import httpx
 
 from . import adaptive
+from .store import now, uid
 
 # PREFIX marks Frontier's machine-posted handoff packets. NC's filter keys on this prefix (or the packet's
 # "Ready for PR/CI/merge" header) to pick packets up, and Frontier sessions listening on the channel skip
@@ -22,6 +23,9 @@ NOTHING_TO_DO = re.compile(r'\W*nothing to do\b(?!\s+with)\W*', re.I)  # A follo
 # "nothing to do" is Frontier's own signal, never an answer: agents that see it in the history start replying it to
 # people, and a sender in Slack reads it as a reply to their message. A reply that is only that is never posted anywhere.
 ONLY_NOTHING = re.compile(r'\W*nothing to do\W*$', re.I)
+ROLL_AT = 1000  # Messages at which a listening conversation hands its older ones to an archive.
+ROLL_KEEP = 300  # Messages it keeps when it does.
+THREADS_KEPT = 10  # Threads a listener goes on reading after their first message has left the channel's latest 50.
 NOTE_AFTER = 90  # Seconds a handed-in message may go unanswered before the sender is told it waits on a long step.
 MODEL_CUE = re.compile(r'\b(?:use|using|with|via|on|ask)\s+|\bmodel\s*[:=]\s*', re.I)
 ROUTED_ASSIGNMENT_CUE = re.compile(r'\b(?:is|was|has\s+been)\s+routed\s+to\s+', re.I)
@@ -267,8 +271,12 @@ def mention_of(listen, user):
 
 
 async def fresh_messages(client, headers, listen):
-    """The messages not taken yet, oldest first."""
-    # ponytail: only threads under the latest 50 top-level messages are followed; page further if older threads matter.
+    """The messages not taken yet, oldest first.
+
+    The channel's history lists top-level messages only; a reply is found through its thread's first message. The
+    latest 50 of those are read here. A thread that runs for days drops out of them (one with 346 replies had its
+    first message 152nd, and every reply in it went unseen for two days), so the threads this conversation last took
+    messages from, in listen['threads'], are read by name as well."""
     history = (await call(client, headers, 'conversations.history', channel=listen['channel'], limit='50')).get('messages', [])
     candidates = list(history)
     if listen.get('anyone'):
@@ -276,6 +284,14 @@ async def fresh_messages(client, headers, listen):
             if float(parent.get('latest_reply') or 0) > float(listen['since']):
                 thread = await call(client, headers, 'conversations.replies', channel=listen['channel'], ts=parent['ts'], oldest=listen['since'], limit='200')
                 candidates += [m for m in thread.get('messages', []) if m['ts'] != parent['ts']]
+        for ts in listen.get('threads') or []:
+            if ts in {parent['ts'] for parent in history}:
+                continue
+            try:
+                thread = await call(client, headers, 'conversations.replies', channel=listen['channel'], ts=ts, oldest=listen['since'], limit='200')
+            except (ValueError, httpx.HTTPError):
+                continue  # A thread since deleted must not stop the channel being read.
+            candidates += [m for m in thread.get('messages', []) if m['ts'] != ts]
     return sorted((m for m in candidates if wanted(m, listen)), key=lambda m: float(m['ts']))
 
 
@@ -284,6 +300,18 @@ async def react(client, headers, listen, message):
         await call(client, headers, 'reactions.add', channel=listen['channel'], timestamp=message['ts'], name='eyes')
     except ValueError:
         pass  # Already reacted, or reactions are off: the acknowledgement is a nicety.
+
+
+def followed(listen, thread):
+    """The threads a listener reads by name, with `thread` now first: the last THREADS_KEPT it took a message from."""
+    return [thread, *(t for t in listen.get('threads') or [] if t != thread)][:THREADS_KEPT]
+
+
+async def recent_threads(client, headers, listen):
+    """For a listener from before threads were followed, asked once: the threads replied to most recently among the
+    channel's last 999 top-level messages, so one already out of the latest 50 is picked up again."""
+    older = (await call(client, headers, 'conversations.history', channel=listen['channel'], limit='999')).get('messages', [])
+    return [m['ts'] for m in sorted((m for m in older if m.get('latest_reply')), key=lambda m: -float(m['latest_reply']))[:THREADS_KEPT]]
 
 
 def minutes_since(stamp):
@@ -337,6 +365,7 @@ async def during(store, runner, tenant_id, session, client, headers):
             # Uncapped: a cap below the backlog dropped the oldest note, so every tick re-noted one message. step()
             # prunes it to the messages still waiting when the turn ends.
             session['slack']['acked'] = (session['slack'].get('acked') or []) + [message['ts']]
+        session['slack']['threads'] = followed(session['slack'], thread)
         store.put(tenant_id, 'sessions', session)
 
 
@@ -372,6 +401,34 @@ def follow_through(session):
     if len(rest) >= 2 and rest[0]['role'] == 'user' and rest[0].get('auto_continue'):
         return {'ts': follow['ts'], 'user': follow.get('user'), 'message_id': rest[1]['id'], 'follow': True}
     return None
+
+
+def roll_over(store, tenant_id, session):
+    """A conversation that listens to Slack never ends, and it is one record: every turn read and saved all of it, and
+    every viewer was sent all of it, until one of 13,000 messages stalled the backend. Past ROLL_AT messages the older
+    ones move to archived conversations of at most ROLL_AT each, and this one carries on with its last ROLL_KEEP: same
+    conversation, same folder, same agent session. Nothing an agent is sent changes, because the cut never passes the
+    summary's boundary. The archives are written first, so a crash between the two saves duplicates and never loses."""
+    messages = session.get('messages') or []
+    if len(messages) < ROLL_AT:
+        return session
+    cut = len(messages) - ROLL_KEEP
+    through = (session.get('summary') or {}).get('through')
+    cut = min([cut] + [i for i, m in enumerate(messages) if m['id'] == through])
+    if cut <= 0:
+        return session
+    day = lambda m: (m.get('created_at') or '')[:10]
+    for start in range(0, cut, ROLL_AT):
+        part = messages[start:min(start + ROLL_AT, cut)]
+        store.put(tenant_id, 'sessions', {'id': uid(), 'project_id': session['project_id'], 'name': f'{session["name"]} · {day(part[0])} to {day(part[-1])}',
+                                          'messages': part, 'commands': [], 'created_at': part[0].get('created_at') or now(),
+                                          'updated_at': part[-1].get('created_at') or now(), 'archived': True, 'auto_named': False, 'rolled_from': session['id']})
+    session['messages'] = messages[cut:]
+    if session.get('native'):
+        # The agent's own session is told what is new by position; the positions just moved.
+        session['native'] = {**session['native'], 'upto': session['native']['upto'] - cut} if session['native'].get('upto', 0) >= cut else None
+    store.event(tenant_id, session['id'], 'session.rolled', f'{cut} earlier messages moved to archived conversations named after this one. Find them by searching its name.')
+    return store.put(tenant_id, 'sessions', session)
 
 
 async def step(store, runner, tenant_id, session, client, headers):
@@ -420,8 +477,16 @@ async def step(store, runner, tenant_id, session, client, headers):
         return
     if runner.busy(tenant_id, session['id']):
         return await during(store, runner, tenant_id, session, client, headers)
+    if listen.get('anyone') and 'threads' not in listen:
+        threads = await recent_threads(client, headers, listen)
+        session = store.get(tenant_id, 'sessions', session['id'])
+        listen = session['slack']
+        listen['threads'] = threads
+        store.put(tenant_id, 'sessions', session)
     fresh = await fresh_messages(client, headers, listen)
     session = store.get(tenant_id, 'sessions', session['id'])  # Read again after waiting on Slack, before saving.
+    if fresh:
+        session = roll_over(store, tenant_id, session)  # Idle, with a turn about to start: the one moment nothing else holds this conversation.
     listen = session['slack']
     if not fresh:
         if listen.get('error'):
@@ -438,6 +503,7 @@ async def step(store, runner, tenant_id, session, client, headers):
             batch.append(m)
         message = batched(batch)
     listen['since'] = message['ts']
+    listen['threads'] = followed(listen, thread)
     listen['acked'] = [t for t in listen.get('acked') or [] if float(t) > float(message['ts'])]
     listen.pop('midturn', None)
     store.put(tenant_id, 'sessions', session)  # Moved past it first, so a message that cannot start is never retried every tick.
@@ -485,7 +551,7 @@ async def step(store, runner, tenant_id, session, client, headers):
 
 
 async def tick(store, runner, tenant_id):
-    listening = [s for s in store.list(tenant_id, 'sessions') if (s.get('slack') or {}).get('channel') and not s.get('archived')]
+    listening = [{'id': session_id} for session_id in store.slack_listeners(tenant_id)]  # step reads each afresh.
     if not listening:
         return
     try:

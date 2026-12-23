@@ -8,7 +8,7 @@ import {modeLabels,type Approval,type Message,type Mode,type Session,type Team a
 export type InspectorTab='Activity'|'Files'|'Changes'|'Terminal'|'Preview'|'Tasks'|'Turns';
 const modeIcon={read:Eye,edit:Pencil,auto:Zap};
 
-export function Conversation({session,onInspect,onUnqueue,onRevert,onDecide,onRewind,onOpenSession,onCite,onContinueTeam,onResume}:{session:Session;onContinueTeam?:()=>void;onResume?:(id:string)=>void;onInspect:(tab:InspectorTab,path?:string,line?:number)=>void;onUnqueue?:(id:string)=>void;onRevert?:(id:string)=>void;onDecide?:(approval:Approval,allow:boolean,message?:string,always?:boolean)=>void;onRewind?:(id:string)=>void;onOpenSession?:(id:string)=>void;onCite?:(text:string,from:string)=>void}){
+export function Conversation({session,onEarlier,onInspect,onUnqueue,onRevert,onDecide,onRewind,onOpenSession,onCite,onContinueTeam,onResume}:{session:Session;onEarlier?:()=>void;onContinueTeam?:()=>void;onResume?:(id:string)=>void;onInspect:(tab:InspectorTab,path?:string,line?:number)=>void;onUnqueue?:(id:string)=>void;onRevert?:(id:string)=>void;onDecide?:(approval:Approval,allow:boolean,message?:string,always?:boolean)=>void;onRewind?:(id:string)=>void;onOpenSession?:(id:string)=>void;onCite?:(text:string,from:string)=>void}){
  const busy=working(session.messages.at(-1));const {copy}=useWorkspace();
  const [cite,setCite]=useState<{text:string;from:string;x:number;y:number}|null>(null);
  // Selecting text inside a reply offers to copy it, or cite it in the composer as a typed reference. Only a left-button
@@ -16,10 +16,12 @@ export function Conversation({session,onInspect,onUnqueue,onRevert,onDecide,onRe
  function onSelect(e:React.MouseEvent){if(!onCite||e.button!==0)return;const sel=window.getSelection();const text=sel?.toString().trim()||'';if(!text||!sel||sel.rangeCount===0){setCite(null);return}const node=sel.anchorNode instanceof Element?sel.anchorNode:sel.anchorNode?.parentElement;const turn=node?.closest('.agent-turn');if(!turn){setCite(null);return}const rect=sel.getRangeAt(0).getBoundingClientRect();const host=(e.currentTarget as HTMLElement).getBoundingClientRect();setCite({text:text.slice(0,20000),from:turn.querySelector('.frontier-author strong')?.textContent||'the agent',x:rect.left-host.left,y:rect.top-host.top})}
  // The first message shown stays put as new ones arrive: a window that slid would drop messages off the top
  // mid-turn and jerk the view. It resets per conversation; "Load earlier" moves it back.
- const [from,setFrom]=useState(()=>Math.max(0,session.messages.length-20));
- useEffect(()=>setFrom(Math.max(0,session.messages.length-20)),[session.id]);
- const start=Math.min(from,Math.max(0,session.messages.length-20));
- const shown=session.messages.slice(start);
+ // Positions count from the conversation's first message, not from the first one loaded: only its tail is here.
+ const total=session.message_count??session.messages.length,offset=total-session.messages.length;
+ const [from,setFrom]=useState(()=>Math.max(0,total-20));
+ useEffect(()=>setFrom(Math.max(0,total-20)),[session.id]);
+ const start=Math.min(from,Math.max(0,total-20));
+ const shown=session.messages.slice(Math.max(0,start-offset));
  const queue=session.queue||[];
  const [showSummary,setShowSummary]=useState(false);
  const boundary=session.summary?.through;
@@ -28,7 +30,7 @@ export function Conversation({session,onInspect,onUnqueue,onRevert,onDecide,onRe
    <button type="button" className="cite-button" onClick={()=>{copy(window.getSelection()?.toString()||cite.text);setCite(null)}}><Copy size={11}/>Copy</button>
    <button type="button" className="cite-button" onClick={()=>{onCite?.(cite.text,cite.from);setCite(null);window.getSelection()?.removeAllRanges()}}><MessageSquare size={11}/>Cite in composer</button>
   </div>}
-  {start>0&&<button className="history-more" onClick={()=>setFrom(Math.max(0,start-20))}>Load earlier messages</button>}
+  {start>0&&<button className="history-more" onClick={()=>{const next=Math.max(0,start-20);setFrom(next);if(next<offset)onEarlier?.()}}>Load earlier messages</button>}
   {shown.map(message=><div key={message.id} className={message.id===boundary?'':undefined}>{message.role==='user'
    ?<section className="conversation-turn"><div className="user-message"><span className="message-author">You{message.midturn?" · while it worked":""}</span>{onRewind&&!busy&&<button className="rewind-button" title="Edit this message and resend it; later messages are removed and the folder is put back to how it was before it" onClick={()=>onRewind(message.id)}><Pencil size={11}/>Edit from here</button>}<p>{message.content.split('\n\nREFERENCED CONTEXT')[0].split('\n\nAttached for context')[0]}</p>{!!message.context?.length&&<div className="context-chips read">{message.context.map((c,i)=><span key={i}>{c.kind==='file'?<FileText size={10}/>:c.kind==='terminal'?<Terminal size={10}/>:<GitCompareArrows size={10}/>}{c.label||c.path||c.kind}{c.start?`:${c.start}${c.end&&c.end!==c.start?`-${c.end}`:''}`:''}</span>)}</div>}<time dateTime={message.created_at}>{sentAt(message.created_at)}</time></div></section>
    :<AgentMessage message={message} onInspect={onInspect} onRevert={onRevert} approvals={(session.approvals||[]).filter(a=>a.message_id===message.id)} onDecide={onDecide} onOpenSession={onOpenSession} onContinueTeam={message.id===session.messages.at(-1)?.id?onContinueTeam:undefined} onResume={message.id===session.messages.at(-1)?.id&&onResume?()=>onResume(message.id):undefined}/>}

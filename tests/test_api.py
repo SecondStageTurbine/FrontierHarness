@@ -216,3 +216,30 @@ def test_the_live_stream_reads_the_store_off_the_event_loop(tmp_path):
         with c.stream('GET',route+'/events') as stream:
             assert 'event: done' in ''.join(stream.iter_text())
         assert threads and all(name.startswith('asyncio_') for name in threads)
+
+
+def test_a_long_conversation_is_read_by_its_tail_and_listed_without_its_messages(tmp_path):
+    with TestClient(create_app(str(tmp_path/'state'),ScriptedAgent())) as c:
+        t=setup(c);root=tmp_path/'work';root.mkdir()
+        p=c.post(f'/api/t/{t}/projects',json={'name':'P','root':str(root)}).json()
+        s=c.post(f'/api/t/{t}/projects/{p["id"]}/sessions',json={}).json()
+        store=c.app.state.store;session=store.get(t,'sessions',s['id'])
+        session['messages']=[{'id':f'm{i}','role':'user' if i%2==0 else 'assistant','content':f'message {i}','status':'complete','changes':[{'id':f'c{i}','path':'a.txt','status':'added','before':None,'after':'x'*50}]} for i in range(7)]
+        session['ledger']=[{'message_id':'m1'}]
+        store.put(t,'sessions',session)
+        route=f'/api/t/{t}/projects/{p["id"]}/sessions'
+        tail=c.get(f'{route}/{s["id"]}',params={'tail':3}).json()
+        assert [m['id'] for m in tail['messages']]==['m4','m5','m6'] and tail['message_count']==7 and tail['ledger']
+        assert len(c.get(f'{route}/{s["id"]}',params={'tail':50}).json()['messages'])==7
+        # A tail names each changed file and leaves its text for the one request that shows it.
+        assert tail['messages'][-1]['changes']==[{'id':'c6','path':'a.txt','status':'added','before':None,'after':None,'text_omitted':1}]
+        assert c.get(f'{route}/{s["id"]}/changes/c6').json()['after']=='x'*50 and c.get(f'{route}/{s["id"]}/changes/nope').status_code in (403,404)
+        whole=c.get(f'{route}/{s["id"]}').json()  # Asked for whole, answered whole.
+        assert len(whole['messages'])==7 and whole['messages'][-1]['changes'][0]['after']=='x'*50
+        listed=c.get(route).json()
+        assert len(listed)==1 and listed[0]['message_count']==7 and 'ledger' not in listed[0]
+        assert [m['id'] for m in listed[0]['messages']]==['m6'] and 'changes' not in listed[0]['messages'][0]
+        # Another project's address never reads this conversation, tail or not.
+        elsewhere=tmp_path/'elsewhere';elsewhere.mkdir()
+        other=c.post(f'/api/t/{t}/projects',json={'name':'Q','root':str(elsewhere)}).json()
+        assert c.get(f'/api/t/{t}/projects/{other["id"]}/sessions/{s["id"]}',params={'tail':3}).status_code in (403,404)

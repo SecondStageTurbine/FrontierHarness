@@ -112,11 +112,12 @@ def run_tool(frontier, name, args):
     base = f'/t/{tenant}/projects/{project["id"]}'
     if name == 'list_sessions':
         sessions = sorted(frontier.call('GET', f'{base}/sessions'), key=lambda s: s.get('updated_at', ''), reverse=True)
-        return [{'name': s['name'], 'id': s['id'], 'updated': s.get('updated_at'), 'messages': len(s.get('messages') or []), 'archived': bool(s.get('archived'))} for s in sessions[:50]]
+        return [{'name': s['name'], 'id': s['id'], 'updated': s.get('updated_at'), 'messages': s.get('message_count', len(s.get('messages') or [])), 'archived': bool(s.get('archived'))} for s in sessions[:50]]
     if name == 'read_session':
         session = frontier.session(tenant, project, args['session'])
-        detail = frontier.call('GET', f'{base}/sessions/{session["id"]}')
-        return {'name': detail['name'], 'messages': [brief(m) for m in detail['messages'][-int(args.get('last') or 10):]]}
+        last = max(1, int(args.get('last') or 10))
+        detail = frontier.call('GET', f'{base}/sessions/{session["id"]}?tail={last}')
+        return {'name': detail['name'], 'messages': [brief(m) for m in detail['messages'][-last:]]}
     if name == 'project_changes':
         return frontier.call('GET', f'{base}/git')
     if name == 'catch_up':
@@ -140,7 +141,7 @@ def run_tool(frontier, name, args):
         deadline = time.monotonic() + 8*3600
         while time.monotonic() < deadline:
             time.sleep(3)
-            detail = frontier.call('GET', f'{base}/sessions/{session["id"]}')
+            detail = frontier.call('GET', f'{base}/sessions/{session["id"]}?tail=1')
             last = detail['messages'][-1]
             if last.get('status') != 'running':
                 return {'session': detail['name'], 'session_id': session['id'], **brief(last)}

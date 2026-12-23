@@ -1530,6 +1530,8 @@ class AgentRunner:
         folder back to how it was then, so that message can be edited and sent again."""
         self.ensure_idle(tenant_id, session_id)
         session = self.store.get(tenant_id, 'sessions', session_id)
+        if session.get('rolled_from'):
+            raise ValueError('This conversation is an archive of earlier messages, kept for reading. Its turns cannot be undone from here.')
         index = next((i for i, m in enumerate(session['messages']) if m['id'] == message_id and m['role'] == 'user'), None)
         if index is None:
             raise ValueError('Pick one of your own messages to edit from.')
@@ -1714,6 +1716,8 @@ class AgentRunner:
         """
         self.ensure_idle(tenant_id, session_id)
         session = self.store.get(tenant_id, 'sessions', session_id)
+        if session.get('rolled_from'):
+            raise ValueError('This conversation is an archive of earlier messages, kept for reading. Its turns cannot be undone from here.')
         message = next((m for m in session['messages'] if m['id'] == message_id), None)
         if message is None or message['role'] != 'assistant':
             raise ValueError('That turn is not in this conversation.')
