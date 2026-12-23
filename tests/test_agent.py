@@ -332,6 +332,21 @@ async def test_a_slack_answer_is_followed_by_one_turn_to_do_the_work_it_names(tm
 
 
 @pytest.mark.asyncio
+async def test_a_slack_answer_is_not_followed_up_while_other_slack_messages_wait(tmp_path):
+    store, runner, project, session, _ = make(tmp_path, ScriptedAgent(reply='Answered. This is my next work.'))
+    session['slack'] = {'channel': 'C1', 'acked': ['170.0']}  # One message got its 👀 while a turn ran.
+    store.put('tenant-a', 'sessions', session)
+    runner.send('tenant-a', project['id'], session['id'], 'From Slack: what are you on?', 'claude_cli', 'edit', unattended=True)
+    for _ in range(20):
+        task = runner.turns.get(('tenant-a', session['id']))
+        if task is None:
+            break
+        await asyncio.gather(task, return_exceptions=True)
+        await asyncio.sleep(0)
+    assert [m['role'] for m in store.get('tenant-a', 'sessions', session['id'])['messages']] == ['user', 'assistant']
+
+
+@pytest.mark.asyncio
 async def test_a_read_only_turn_waits(tmp_path):
     store, runner, project, session, _ = make(tmp_path, ScriptedAgent(reply="Should I start it now? I'm starting P9.21."))
     await turn(runner, store, 'tenant-a', project, session, 'Look only.', mode='read')

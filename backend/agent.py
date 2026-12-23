@@ -1036,6 +1036,9 @@ class AgentRunner:
                 or asked.get('auto_continue'):
             return
         if asked.get('unattended'):
+            if (session.get('slack') or {}).get('acked'):
+                # ponytail: skipped, not deferred. The last waiting message's turn gets the follow-through, in the same conversation.
+                return  # Slack messages are waiting: a check that mostly ends in "nothing to do" kept each of them a minute or two longer.
             content = FOLLOW_THROUGH  # A reply to Slack names the work and ends the turn; whether any is left is the agent's to judge.
         elif asks_to_proceed(last.get('content')):
             content = CARRY_ON
