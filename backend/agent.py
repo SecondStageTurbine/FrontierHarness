@@ -1304,10 +1304,10 @@ class AgentRunner:
                             result.resumed = True
                             if config['provider'] == 'codex_cli':
                                 # Codex reports its session's running totals; this turn used the difference from the last one.
-                                result.totals = (result.input_tokens, result.output_tokens)
-                                prior = native.get('totals')
-                                result.input_tokens, result.output_tokens = [t - b if prior and t is not None and b is not None and t >= b else None
-                                                                             for t, b in zip(result.totals, prior or (None, None))]
+                                result.totals = (result.input_tokens, result.output_tokens, result.cached_tokens)
+                                prior = [*(native.get('totals') or ()), None, None, None][:3]  # Totals saved before 0.27.122 have no cached count.
+                                result.input_tokens, result.output_tokens, result.cached_tokens = [t - b if t is not None and b is not None and t >= b else None
+                                                                                                   for t, b in zip(result.totals, prior)]
                         except ProviderError as exc:
                             if exc.exhausted:
                                 raise
@@ -1481,6 +1481,7 @@ class AgentRunner:
                        content=text or (error or ''),
                        input_tokens=result.input_tokens if result else None,
                        output_tokens=result.output_tokens if result else None,
+                       cached_tokens=result.cached_tokens if result else None,
                        cost=self.cost(tenant_id, (result.served_by if result else None) or message.get('model_id'), result))
         if attempts and message.get('routing'):
             message['routing']['attempts'] = [{k: v for k, v in a.items() if k not in ('reply', 'checks')} for a in attempts]
@@ -1500,7 +1501,7 @@ class AgentRunner:
             config = self.store.get(tenant_id, 'models', message['model_id'])
             session['native'] = {'provider': config['provider'], 'model_id': config['id'], 'id': result.session_id, 'upto': len(session['messages'])}
             if config['provider'] == 'codex_cli':
-                session['native']['totals'] = (result.input_tokens, result.output_tokens)  # A new Codex session: its totals are this turn's.
+                session['native']['totals'] = (result.input_tokens, result.output_tokens, result.cached_tokens)  # A new Codex session: its totals are this turn's.
             if not session.get('worktree'):
                 folder = self.files.root(tenant_id, project_id, session_id)
                 if Path(folder) != Path(self.store.get(tenant_id, 'projects', project_id)['root']):

@@ -110,6 +110,7 @@ class AgentResult:
     resumed: bool = False  # This turn continued the tool's own session rather than replaying the transcript.
     blocked: list = field(default_factory=list)  # Hosts the sandbox's network filter refused during the turn.
     totals: tuple | None = None  # Codex's running token totals for its whole session, which is what it reports.
+    cached_tokens: int | None = None  # The part of input_tokens the tool read back from its prompt cache.
 
 def is_exhausted(*texts):
     return any(phrase in (text or '').lower() for text in texts for phrase in LIMIT_PHRASES)
@@ -763,7 +764,11 @@ def read_claude(out, err, code, provider):
             continue
         if isinstance(event, dict) and event.get('type') == 'result' and not event.get('is_error') and event.get('result'):
             answers.append(event['result'])
-    return AgentResult('\n\n'.join(answers) or payload.get('result') or '', usage.get('input_tokens'), usage.get('output_tokens'), session_id=payload.get('session_id'))
+    # Claude counts cached input apart from input_tokens; the other tools count it inside, so it is added here.
+    cached, sent = usage.get('cache_read_input_tokens'), usage.get('input_tokens')
+    if sent is not None:
+        sent += (cached or 0) + (usage.get('cache_creation_input_tokens') or 0)
+    return AgentResult('\n\n'.join(answers) or payload.get('result') or '', sent, usage.get('output_tokens'), session_id=payload.get('session_id'), cached_tokens=cached)
 
 
 def claude_input(text):
@@ -877,21 +882,23 @@ def opencode_reason(out, err):
 
 def read_opencode(out, err, provider):
     """Newline-delimited events: the reply is every text part, usage the step totals."""
-    text, input_tokens, output_tokens = '', 0, 0
+    text, input_tokens, output_tokens, cached = '', 0, 0, 0
     failure = opencode_reason(out, err)  # OpenCode reports a refusal as an event, not always an exit code.
     for event in opencode_events(out):
         part = event.get('part') or {}
         if part.get('type') == 'text':
             text += part.get('text') or ''
         tokens = part.get('tokens') or {}
-        input_tokens += tokens.get('input') or 0
+        cache = tokens.get('cache') or {}  # OpenCode, like Claude, counts cached input apart from `input`.
+        cached += cache.get('read') or 0
+        input_tokens += (tokens.get('input') or 0) + (cache.get('read') or 0) + (cache.get('write') or 0)
         output_tokens += tokens.get('output') or 0
     if not text.strip():
         if failure:
             raise cli_exit_error(provider, 0, '', err, failure)
         raise ProviderError(f'{CLI_TOOLS[provider][2]} returned no message. Confirm the subscription is signed in.')
     session = next((e.get('sessionID') for e in opencode_events(out) if e.get('sessionID')), None)
-    return AgentResult(text, input_tokens or None, output_tokens or None, session_id=session)
+    return AgentResult(text, input_tokens or None, output_tokens or None, session_id=session, cached_tokens=cached or None)
 
 def dsh_credential_hint():
     """Why DeepSeek Harness headless had no credential. Without the npm copy, turns run on the desktop app's built-in copy, which cannot use the sign-in."""
@@ -952,7 +959,7 @@ def read_codex(out, err, prompt, final, provider='codex_cli'):
                             f'{CLI_TOOLS[provider][2]} returned no final message. Confirm the subscription is signed in.')
     session = next((e.get('thread_id') for e in events if e.get('type') == 'thread.started'), None)
     usage = next((e.get('usage') or {} for e in reversed(events) if e.get('type') == 'turn.completed'), {})
-    return AgentResult(text, usage.get('input_tokens'), usage.get('output_tokens'), session_id=session)
+    return AgentResult(text, usage.get('input_tokens'), usage.get('output_tokens'), session_id=session, cached_tokens=usage.get('cached_input_tokens'))
 
 class ModelBroker:
     def __init__(self, store: Store):

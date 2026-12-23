@@ -312,3 +312,13 @@ async def test_a_spent_opencode_provider_rests_every_model_on_its_quota_and_only
         await model_broker.invoke_agent('tenant-a', store.get('tenant-a', 'models', 'argon'), 'Prompt.', 'edit', project(tmp_path))
     # Copilot's models share one quota; Bedrock is another provider with its own.
     assert broker.cooling(model_broker, 'tenant-a', 'neon') and not broker.cooling(model_broker, 'tenant-a', 'ergo')
+
+
+def test_claude_and_opencode_count_cached_input_inside_the_input_like_codex_does():
+    claude = broker.read_claude(json.dumps({'result': 'ok', 'is_error': False, 'usage': {
+        'input_tokens': 12, 'cache_read_input_tokens': 9000, 'cache_creation_input_tokens': 500, 'output_tokens': 40}}), '', 0, 'claude_cli')
+    assert (claude.input_tokens, claude.cached_tokens, claude.output_tokens) == (9512, 9000, 40)
+    opencode = broker.read_opencode('\n'.join(json.dumps(e) for e in [
+        {'type': 'text', 'part': {'type': 'text', 'text': 'ok'}},
+        {'type': 'step_finish', 'part': {'type': 'step-finish', 'tokens': {'input': 100, 'output': 3, 'cache': {'read': 800, 'write': 50}}}}]), '', 'opencode_cli')
+    assert (opencode.input_tokens, opencode.cached_tokens) == (950, 800)

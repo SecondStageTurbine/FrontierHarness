@@ -128,6 +128,16 @@ def shown(project):
     return {**{k:v for k,v in project.items() if k!='agent_browser_token'},'agent_browser_token_set':bool(token)}
 
 STATE_RANK={'working':3,'waiting':2,'done':1}  # Which state a project shows when its sessions differ.
+LIST_RATES=(4.0,0.20,20.0)  # Claude Opus 5.6 list price in USD per million tokens: input, cached input, output. The yardstick Usage measures savings against.
+
+def list_cost(message):
+    """USD for a turn's tokens at LIST_RATES: what the same work would have cost on the reference model's API.
+    ponytail: cache writes are priced as plain input, and turns recorded before 0.27.122 have no cached count
+    (Claude's show too little input, Codex's price cached input in full); per-kind rates if the figure is ever billed from."""
+    cached=message.get('cached_tokens') or 0
+    sent=max(0,(message.get('input_tokens') or 0)-cached)
+    return (sent*LIST_RATES[0]+cached*LIST_RATES[1]+(message.get('output_tokens') or 0)*LIST_RATES[2])/1_000_000
+
 
 def time_worked(turns,now_at):
     """Seconds agents spent working on each project: today (local), the last 7 days, and all time.
@@ -576,12 +586,12 @@ def install_desktop_routes(app,store,runner,user,scoped,create_session):
         since=datetime.now(timezone.utc)-timedelta(days=max(1,min(days,365)))
         projects={p['id']:p['name'] for p in store.list(tenant_id,'projects')}
         by_model,by_day,by_project={},{},{}
-        totals={'turns':0,'input_tokens':0,'output_tokens':0,'cost':0.0,'seconds':0}
+        totals={'turns':0,'input_tokens':0,'output_tokens':0,'cost':0.0,'saved':0.0,'seconds':0}
         def add(row,message,seconds):
             row['turns']+=1;row['input_tokens']+=message.get('input_tokens') or 0;row['output_tokens']+=message.get('output_tokens') or 0
-            row['cost']+=message.get('cost') or 0.0;row['seconds']+=seconds
+            row['cost']+=message.get('cost') or 0.0;row['seconds']+=seconds;row['saved']+=list_cost(message)-(message.get('cost') or 0.0)
         def bump(bucket,key,label,message,seconds):
-            add(bucket.setdefault(key,{'key':key,'label':label,'turns':0,'input_tokens':0,'output_tokens':0,'cost':0.0,'seconds':0}),message,seconds)
+            add(bucket.setdefault(key,{'key':key,'label':label,'turns':0,'input_tokens':0,'output_tokens':0,'cost':0.0,'saved':0.0,'seconds':0}),message,seconds)
         for session in store.list(tenant_id,'sessions'):
             for message in session.get('messages') or []:
                 if message.get('role')!='assistant' or not message.get('finished_at'):

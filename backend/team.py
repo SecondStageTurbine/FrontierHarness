@@ -278,7 +278,7 @@ class Team:
     def __init__(self, runner, tenant_id, project_id, session_id, message_id, lead, mode, root):
         self.runner, self.tenant_id, self.project_id, self.session_id, self.message_id = runner, tenant_id, project_id, session_id, message_id
         self.lead, self.mode, self.root = lead, mode, root
-        self.tokens = [0, 0]
+        self.tokens = [0, 0, 0]
         self.apply_lock = asyncio.Lock()  # Patches land in the lead's folder one at a time; git's index is not shared safely.
 
     def state(self):
@@ -313,6 +313,7 @@ class Team:
                 self.lead = following
         self.tokens[0] += result.input_tokens or 0
         self.tokens[1] += result.output_tokens or 0
+        self.tokens[2] += result.cached_tokens or 0
         return result.text or ''
 
     async def run(self, conversation_prompt, objective):
@@ -669,7 +670,7 @@ class Team:
             reply += self.not_committed(reason, round_number, gate, cap)
         if tests and not tests['passed']:
             reply += f'\n\n**Tests:** `{tests["command"]}` failed after the team\'s work. The output is in the Terminal panel.'
-        return AgentResult(reply, self.tokens[0] or None, self.tokens[1] or None)
+        return AgentResult(reply, self.tokens[0] or None, self.tokens[1] or None, cached_tokens=self.tokens[2] or None)
 
     async def hand_off(self):
         """Post the committed work's packet to NC's Slack channel, at most once per commit. The commit stands whatever

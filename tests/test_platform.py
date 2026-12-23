@@ -351,6 +351,8 @@ def test_usage_sums_finished_turns_by_model_project_and_day(tmp_path):
         usage = c.get(f'/api/t/{t}/usage', params={'days': 7}).json()
         assert usage['totals']['turns'] == 1 and usage['totals']['input_tokens'] == 120 and usage['totals']['output_tokens'] == 40
         assert usage['models'][0]['label'] == 'Claude' and usage['projects'][0]['label'] == 'P' and len(usage['series']) == 1
+        # The same 120 in and 40 out at Opus list price, less what the turn cost.
+        assert usage['totals']['saved'] == pytest.approx((120*4 + 40*20)/1_000_000 - usage['totals']['cost'])
         assert c.get(f'/api/t/{t}/projects/{p["id"]}/ports').json()['ports'] == [] or True  # Whatever is listening on this machine.
 
 

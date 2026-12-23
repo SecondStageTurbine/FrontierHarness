@@ -162,7 +162,7 @@ def test_tools_name_their_session_for_the_next_turn(tmp_path):
         {'type': 'item.completed', 'item': {'id': 'item_0', 'type': 'agent_message', 'text': 'done', 'phase': 'final_answer'}},
         {'type': 'turn.completed', 'usage': {'input_tokens': 36054, 'cached_input_tokens': 30720, 'output_tokens': 41}}])
     codex = read_output('codex_cli', 0, stream, '', '', final)
-    assert (codex.session_id, codex.text, codex.input_tokens, codex.output_tokens) == ('01a26b37-4052-7530-9542-65f5e3307975', 'hi', 36054, 41)
+    assert (codex.session_id, codex.text, codex.input_tokens, codex.output_tokens, codex.cached_tokens) == ('01a26b37-4052-7530-9542-65f5e3307975', 'hi', 36054, 41, 30720)
     final.unlink()
     assert read_output('codex_cli', 0, stream, '', '', final).text == 'done'  # No final file: its last message.
     failed = '\n'.join(json.dumps(e) for e in [{'type': 'thread.started', 'thread_id': 'x'}, {'type': 'turn.failed', 'error': {'message': 'The model is not supported.'}}])
