@@ -163,3 +163,43 @@ def test_a_session_finds_another_and_messages_it(tmp_path, monkeypatch):
     assert results['self'] == 400 and results['stranger'] == 403 and results['sent']['sent_to'] == 'Reports'
     assert f'(id {s["id"]})' in msgs[0]['content'] and msgs[-1]['content'] == 'Got it, here are the numbers.'
     assert msgs[-1]['mode'] == 'read'  # A read-only sender never starts edits elsewhere.
+
+
+def test_a_slack_conversation_keeps_the_agent_picked_for_it_whoever_writes_to_it(tmp_path, monkeypatch):
+    """Another agent's script posted with its own model, and every session message after that followed it."""
+    monkeypatch.setenv('HARNESS_DESKTOP_PORT', '8765')
+    holder = {}
+    async def respond(config, prompt, mode, root):
+        if 'Tell Planner' in prompt:
+            headers = {'X-Frontier-Turn': holder['agent'].calls[-1]['extras']['approval']['token']}
+            await asyncio.to_thread(holder['client'].post, f'/internal/sessions/{holder["target"]}/message', json={'content': 'A status.'}, headers=headers)
+        return AgentResult('Done.', 1, 1)
+    holder['agent'] = ScriptedAgent(respond=respond)
+    with TestClient(create_app(str(tmp_path/'state'), holder['agent']), client=('127.0.0.1', 5000)) as c:
+        holder['client'] = c
+        t = setup(c)
+        add = lambda name, model: c.post(f'/api/t/{t}/models', json={'name': name, 'provider': 'claude_cli', 'model_name': model}).json()['id']
+        fable, other = add('Fable', 'fable'), add('Other', 'haiku')
+        root = tmp_path/'project'; root.mkdir()
+        p = c.post(f'/api/t/{t}/projects', json={'name': 'P', 'root': str(root)}).json()
+        base = f'/api/t/{t}/projects/{p["id"]}/sessions'
+        target, sender = (c.post(base, json={'name': n}).json()['id'] for n in ('Planner', 'Worker'))
+        holder['target'] = target
+        token = {'X-Frontier-Token': c.app.state.mcp_token}
+        def answered(session_id, count):
+            for _ in range(300):
+                replies = [m for m in c.get(f'{base}/{session_id}').json()['messages'] if m['role'] == 'assistant']
+                if len(replies) == count and replies[-1]['status'] != 'running':
+                    return replies[-1]['model_id']
+                __import__('time').sleep(0.02)
+        post = lambda session_id, content, headers=None: c.post(f'{base}/{session_id}/instructions', json={'content': content, 'model_id': other, 'mode': 'read'}, headers=headers)
+        post(target, 'Status.', token)
+        assert answered(target, 1) == other  # Nothing picked for it: the caller's choice stands.
+        store = c.app.state.store
+        s = store.get(t, 'sessions', target); s['slack'] = {'model_id': fable}; store.put(t, 'sessions', s)
+        post(sender, 'Tell Planner the status.')
+        assert answered(target, 2) == fable  # Not the agent that answered last.
+        post(target, 'Status.', token)
+        assert answered(target, 3) == fable  # Not the model a script names.
+        post(target, 'Status.')
+        assert answered(target, 4) == other  # The window still sends what its selector says.

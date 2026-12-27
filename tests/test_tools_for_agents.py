@@ -44,7 +44,9 @@ def test_frontier_answers_as_an_mcp_server_and_drives_a_conversation(tmp_path):
         root = tmp_path/'project'; root.mkdir()
         c.post(f'/api/t/{t}/projects', json={'name': 'Widgets', 'root': str(root)})
         token = (tmp_path/'state'/'mcp-token').read_text(encoding='utf-8')
-        factory = Through(TestClient(c.app, client=('127.0.0.1', 5000)), token)
+        program = TestClient(c.app, client=('127.0.0.1', 5000))  # No cookie: only the token signs it in.
+        program.portal = c.portal  # The app's own loop; a loop per request ended with the request and cancelled the turn it had started.
+        factory = Through(program, token)
         replies = rpc(factory,
                       {'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {'protocolVersion': '2025-06-18'}},
                       {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/list'},

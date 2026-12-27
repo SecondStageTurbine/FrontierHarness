@@ -181,6 +181,12 @@ def session_sidebar_state(session,active_sessions):
         return 'done'
     return 'waiting'
 
+def picked_agent(session):
+    """The specific agent the user picked for a conversation that listens to Slack, the one place that pick is saved; None otherwise."""
+    model_id=(session.get('slack') or {}).get('model_id')
+    return model_id if model_id!=ADAPTIVE else None
+
+
 def install_desktop_routes(app,store,runner,user,scoped,create_session):
     files=ProjectFiles(store)
     ticket_used=False
@@ -735,6 +741,9 @@ def install_desktop_routes(app,store,runner,user,scoped,create_session):
         """One message, one agentic turn. The reply arrives in the session, not in this response."""
         scoped(request,tenant_id)
         get_session(tenant_id,project_id,session_id)
+        if request.headers.get('x-frontier-token'):
+            # A program, not the window: agents' scripts post here naming their own model, which moved a conversation off the user's pick.
+            payload.model_id=picked_agent(store.get(tenant_id,'sessions',session_id)) or payload.model_id
         content=payload.content+context_note(files,tenant_id,project_id,session_id,payload.context)+attachment_note(store,tenant_id,files.root(tenant_id,project_id,session_id),payload.attachment_ids or [])
         chips=[{'kind':c.kind,'path':c.path,'start':c.start,'end':c.end,'label':c.label or c.path or c.kind} for c in payload.context]
         if (payload.queue or payload.steer) and not payload.team and runner.busy(tenant_id,session_id):
@@ -1001,10 +1010,10 @@ def install_desktop_routes(app,store,runner,user,scoped,create_session):
             raise HTTPException(404,'No session with that id.') from None
         sender=store.get(tenant_id,'sessions',session_id)
         running=next((m for m in sender['messages'] if m['id']==message_id),{})
-        # The target answers with the agent and posture it last had, never more than the sender's own: a read-only turn cannot start edits elsewhere.
+        # The target answers with the agent picked for it, else the one it last had, and the posture it last had, never more than the sender's own: a read-only turn cannot start edits elsewhere.
         last=runner.previous_agent(target,None)
         project=store.get(tenant_id,'projects',target['project_id'])
-        model_id=(ADAPTIVE if (last.get('routing') or {}).get('mode')=='adaptive' else last['model_id']) if last else project.get('last_model_id') or ADAPTIVE
+        model_id=picked_agent(target) or ((ADAPTIVE if (last.get('routing') or {}).get('mode')=='adaptive' else last['model_id']) if last else project.get('last_model_id') or ADAPTIVE)
         mode='read' if running.get('mode')=='read' else (last or {}).get('mode') or project.get('last_mode') or 'edit'
         content=f'[Message from the Frontier session "{sender["name"]}" (id {session_id}). To answer it, use the message_session tool with that id.]\n\n{payload.content}'
         # A busy target whose turn can take messages reads this at its next step; a read-only sender only reaches a read-only turn.
