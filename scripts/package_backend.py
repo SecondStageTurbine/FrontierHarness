@@ -16,7 +16,7 @@ if triple!=TARGETS[sys.platform]:
     raise SystemExit(f'This installer configuration targets {TARGETS[sys.platform]}, not {triple}.')
 if not (root/'dist/index.html').is_file():
     raise SystemExit('Build frontend assets first with npm run build.')
-command=[sys.executable,'-m','PyInstaller','--noconfirm','--onefile','--console',
+command=[sys.executable,'-m','PyInstaller','--noconfirm','--onefile','--windowed' if sys.platform=='win32' else '--console',
     '--name','frontier-backend-'+triple,
     '--distpath',str(root/'src-tauri/binaries'),
     '--workpath',str(root/'build/pyinstaller'),

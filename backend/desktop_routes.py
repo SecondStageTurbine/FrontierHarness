@@ -865,13 +865,10 @@ def install_desktop_routes(app,store,runner,user,scoped,create_session):
     @app.get('/api/t/{tenant_id}/mcp-self')
     def mcp_self(tenant_id:str,request:Request):
         scoped(request,tenant_id)
-        import sys
-        if getattr(sys,'frozen',False):
-            command,args=sys.executable,['--mcp-server']
-        else:
-            command,args=sys.executable,['-m','backend.desktop','--mcp-server']
+        from .desktop import helper_command
+        command,*args=helper_command('--mcp-server')
         quoted=' '.join(['"'+command+'"',*args])
-        return {'command':command,'args':args,'cwd':None if getattr(sys,'frozen',False) else str(Path(__file__).resolve().parents[1]),
+        return {'command':command,'args':args,'cwd':str(Path(__file__).resolve().parents[1]) if '-m' in args else None,
                 'claude':f'claude mcp add frontier --scope user -- {quoted}','codex':f'codex mcp add frontier -- {quoted}',
                 'json':{'mcpServers':{'frontier':{'command':command,'args':args}}}}
 

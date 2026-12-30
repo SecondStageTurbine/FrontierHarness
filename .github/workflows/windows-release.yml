@@ -6,13 +6,21 @@ name: Windows release
 
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: Windows runner image
+        type: choice
+        default: windows-latest
+        options:
+          - windows-latest
+          - windows-2022
 
 permissions:
   contents: write
 
 jobs:
   windows:
-    runs-on: windows-latest
+    runs-on: ${{ inputs.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

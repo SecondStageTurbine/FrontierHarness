@@ -27,12 +27,34 @@ CHILD={'creationflags':0x08000000} if windows else {'start_new_session':True}
 env['PYTHONUTF8']='1'
 with tempfile.TemporaryDirectory(prefix='frontier-package-') as directory:
     cwd=Path(directory)
-    (cwd/'test_runtime.py').write_text('import sys\nimport unittest\nclass BundledRuntime(unittest.TestCase):\n    def test_python_is_bundled(self):\n        self.assertTrue(getattr(sys, "frozen", False))\n    def test_standard_library(self):\n        self.assertEqual(sum([1, 2, 3]), 6)\n',encoding='utf-8')
+    (cwd/'test_runtime.py').write_text('''import ctypes
+import sys
+import unittest
+
+class BundledRuntime(unittest.TestCase):
+    def test_python_is_bundled(self):
+        self.assertTrue(getattr(sys, "frozen", False))
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows console check")
+    def test_no_console(self):
+        self.assertFalse(ctypes.windll.kernel32.GetConsoleWindow())
+
+    def test_standard_library(self):
+        self.assertEqual(sum([1, 2, 3]), 6)
+''', encoding='utf-8')
     checks=[]
     for module,args in [('unittest',['discover']),('pytest',['-q']),('compileall',['-q','.'])]:
-        result=subprocess.run([str(executable),'--project-check',module,*args],cwd=cwd,env=env,capture_output=True,text=True,timeout=120,**CHILD)
+        result=subprocess.run([str(executable),'--project-check',module,*args],cwd=cwd,env=env,capture_output=True,text=True,timeout=120)
         assert result.returncode==0,(module,result.stdout,result.stderr)
+        if module!='compileall':
+            assert result.stdout or result.stderr,(module,'missing test output')
         checks.append({'module':module,'exit_code':result.returncode,'output':(result.stdout+result.stderr).strip()})
+    for option in ('--mcp-server', '--permission-tool'):
+        request=json.dumps({'jsonrpc':'2.0','id':1,'method':'initialize'})+'\n'
+        result=subprocess.run([str(executable),option],cwd=cwd,env=env,input=request,capture_output=True,text=True,timeout=120)
+        assert result.returncode==0,(option,result.stdout,result.stderr)
+        reply=json.loads(result.stdout)
+        assert reply['id']==1 and reply['result']['serverInfo']['name']=='frontier',(option,reply)
     with socket.socket() as sock:
         sock.bind(('127.0.0.1',0));port=sock.getsockname()[1]
     ticket=secrets.token_urlsafe(32)

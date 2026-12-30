@@ -4,6 +4,46 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
+
+
+def helper_command(option):
+    """Command for a stdio server that another app launches directly."""
+    if getattr(sys, 'frozen', False):
+        return [sys.executable, option]
+    executable = Path(sys.executable)
+    windowless = executable.with_name('pythonw.exe')
+    if os.name == 'nt' and windowless.is_file():
+        executable = windowless
+    return [str(executable), '-m', 'backend.desktop', option]
+
+
+def restore_stdio():
+    """Attach the pipes or files supplied by the parent to a Windows GUI process."""
+    if os.name != 'nt' or all(stream is not None for stream in (sys.stdin, sys.stdout, sys.stderr)):
+        return
+    import _winapi
+    import msvcrt
+
+    process = _winapi.GetCurrentProcess()
+    streams = (('stdin', _winapi.STD_INPUT_HANDLE, 'r'), ('stdout', _winapi.STD_OUTPUT_HANDLE, 'w'),
+               ('stderr', _winapi.STD_ERROR_HANDLE, 'w'))
+    for descriptor, (name, kind, mode) in enumerate(streams):
+        if getattr(sys, name) is not None:
+            continue
+        handle = _winapi.GetStdHandle(kind)
+        flags = os.O_RDONLY if mode == 'r' else os.O_WRONLY
+        if handle in (None, 0, _winapi.INVALID_HANDLE_VALUE):
+            fd = os.open(os.devnull, flags | os.O_BINARY)
+        else:
+            duplicate = _winapi.DuplicateHandle(process, handle, process, 0, False, _winapi.DUPLICATE_SAME_ACCESS)
+            fd = msvcrt.open_osfhandle(duplicate, flags | os.O_BINARY)
+        if fd != descriptor:
+            os.dup2(fd, descriptor)
+            os.close(fd)
+        stream = os.fdopen(descriptor, mode, encoding='utf-8', errors='replace', closefd=False)
+        setattr(sys, name, stream)
+        setattr(sys, f'__{name}__', stream)
 
 
 def watch_parent():
@@ -40,7 +80,6 @@ def log_to_data_dir(directory):
         return
     import logging
     from logging.handlers import RotatingFileHandler
-    from pathlib import Path
     try:
         handler = RotatingFileHandler(Path(directory)/'frontier.log', maxBytes=1_000_000, backupCount=2, encoding='utf-8')
     except OSError:
@@ -51,6 +90,7 @@ def log_to_data_dir(directory):
     logger.addHandler(handler)
 
 def main():
+    restore_stdio()
     # The bundled Python interpreter also runs the supported project checks.
     # Do this before importing server modules or opening the private database.
     if len(sys.argv)>2 and sys.argv[1]=='--project-check':

@@ -110,7 +110,8 @@ def run_confined(argv):
     process's own standard input and output, and exit with its code."""
     lower_integrity()
     try:
-        code = subprocess.run(argv).returncode
+        code = subprocess.run(argv, stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr,
+                              creationflags=subprocess.CREATE_NO_WINDOW).returncode
     except OSError as exc:
         sys.stderr.write(f'The sandbox could not start {argv[0]}: {exc}\n')
         code = 127

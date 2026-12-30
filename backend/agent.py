@@ -19,7 +19,6 @@ import re
 import secrets
 import shutil
 import subprocess
-import sys
 import time
 from collections import deque
 from datetime import datetime
@@ -30,6 +29,7 @@ from . import team as teamwork
 from . import rules
 from .adaptive import ADAPTIVE, MAX_ESCALATIONS
 from .broker import CLI_TOOLS, ProviderError, Steer, cooling
+from .desktop import helper_command
 from .projects import ProjectFiles, shared_chat_files
 from .schemas import valid_effort
 from .store import TenantIsolationViolationException, now, uid
@@ -704,10 +704,8 @@ class AgentRunner:
         if port:
             # Frontier's own tools: under Edit files the approval card; in every posture the question
             # card (Claude) and the project's task board.
-            if getattr(sys, 'frozen', False):
-                command, env = [sys.executable, '--permission-tool'], {}
-            else:
-                command, env = [sys.executable, '-m', 'backend.desktop', '--permission-tool'], {'PYTHONPATH': str(Path(__file__).resolve().parents[1])}
+            command = helper_command('--permission-tool')
+            env = {'PYTHONPATH': str(Path(__file__).resolve().parents[1])} if '-m' in command else {}
             extras['approval'] = {'url': f'http://127.0.0.1:{port}', 'token': token, 'command': command, 'env': env}
         return extras
 
