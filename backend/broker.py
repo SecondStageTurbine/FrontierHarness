@@ -92,13 +92,14 @@ def window_spent(broker, tenant_id, model_id):
     return False
 
 class ProviderError(RuntimeError):
-    def __init__(self, message, retryable=False, exhausted=False, worked=False):
+    def __init__(self, message, retryable=False, exhausted=False, worked=False, model_unavailable=False):
         super().__init__(message)
         self.retryable = retryable
         self.exhausted = exhausted  # A subscription with nothing left, which another login can serve.
         # The agent ran and did work before it stopped (it ran out of time). Any other failure means it could not
         # take the turn at all, which another agent can.
         self.worked = worked
+        self.model_unavailable = model_unavailable
 
 @dataclass
 class AgentResult:
@@ -126,6 +127,12 @@ def cli_exit_error(provider, code, out, err, reported=''):
     """Why a tool stopped, when it left nothing readable behind. Output can echo the prompt, so
     it is classified here and the message says only what the user can act on. `reported` is the
     tool's own error message, when it gives one separately from the conversation (OpenCode does)."""
+    if provider == 'codex_cli' and 'model is not supported when using codex with a chatgpt account' in reported.lower():
+        return ProviderError(
+            f'Codex rejected the model for this ChatGPT sign-in. {reported[:400].rstrip(".")}. '
+            'Run /model in Codex with the same sign-in, then update the model identifier in Settings → Agents & providers.',
+            model_unavailable=True,
+        )
     if is_exhausted(out, err) or is_exhausted(reported, ''):
         return exhausted_error(provider)
     if reported:
@@ -952,11 +959,12 @@ def read_codex(out, err, prompt, final, provider='codex_cli'):
     text = final.read_text(encoding='utf-8') if final.is_file() else ''
     text = text if text.strip() else (messages[-1] if messages else '')
     if not text.strip():
+        reason = codex_reason(out)
+        if reason:
+            raise cli_exit_error(provider, 0, strip_echo(out, prompt), err, reason)
         if is_exhausted(strip_echo(out, prompt), err):
             raise exhausted_error(provider)
-        reason = codex_reason(out)
-        raise ProviderError(f'{CLI_TOOLS[provider][2]} stopped with an error: {reason[:400]}.' if reason else
-                            f'{CLI_TOOLS[provider][2]} returned no final message. Confirm the subscription is signed in.')
+        raise ProviderError(f'{CLI_TOOLS[provider][2]} returned no final message. Confirm the subscription is signed in.')
     session = next((e.get('thread_id') for e in events if e.get('type') == 'thread.started'), None)
     usage = next((e.get('usage') or {} for e in reversed(events) if e.get('type') == 'turn.completed'), {})
     return AgentResult(text, usage.get('input_tokens'), usage.get('output_tokens'), session_id=session, cached_tokens=usage.get('cached_input_tokens'))
@@ -1033,7 +1041,8 @@ class ModelBroker:
             result = await self.run_tool(tenant_id, config, prompt, mode, root, extras)
         except ProviderError as exc:
             if net and net.blocked:
-                raise ProviderError(f'{exc} The sandbox refused network access to {", ".join(net.blocked[:8])}.', exc.retryable, exc.exhausted, exc.worked) from None
+                raise ProviderError(f'{exc} The sandbox refused network access to {", ".join(net.blocked[:8])}.',
+                                    exc.retryable, exc.exhausted, exc.worked, exc.model_unavailable) from None
             raise
         finally:
             self.confined -= 1 if extras.get('outer_sandbox') else 0

@@ -99,6 +99,10 @@ function AgentMessage({message,onInspect,onRevert,approvals=[],onDecide,onOpenSe
     ?message.routing.attempts.map((a,i)=><span key={a.id+i}>{i>0&&' → '}<strong>{a.name}</strong>{a.outcome!=='completed'&&<em> · {a.outcome}</em>}</span>)
     :<><strong>{message.routing.chosen.name}</strong><em> · {message.routing.chosen.because}</em></>}
   </div>}
+  {message.routing?.mode==='manual'&&!!message.routing.fallbacks&&<div className="routing-note">
+   <span>Adaptive fallback</span>{message.routing.attempts?.map((a,i)=><span key={a.id+i}><strong>{a.name}</strong><em> · {a.outcome}</em></span>)}
+   <strong>→ {message.model_name}</strong>
+  </div>}
   {message.team&&<TeamCard team={message.team} running={running} onOpenSession={onOpenSession} onContinue={onContinueTeam&&(message.status==='cancelled'||message.status==='failed'||message.status==='interrupted')&&message.team.tasks.some(t=>t.status!=='done')?onContinueTeam:undefined}/>}
   {running&&approvals.filter(a=>a.kind==='question').map(a=><QuestionCard key={a.id} approval={a} asker={message.model_name||'The agent'} onAnswer={(text)=>onDecide?.(a,text!==null,text??undefined)}/>)}
   {running&&approvals.filter(a=>a.kind!=='question').map(a=><div key={a.id} className="approval-card" role="alertdialog" aria-label={`${a.tool_name} needs permission`}><ShieldQuestion size={16}/><div><strong>{message.model_name} wants to run {a.tool_name}</strong><code>{describeInput(a.tool_name,a.input)}</code><small>Allowed once; the turn continues either way. Nothing happens until you answer.</small></div><div className="approval-actions"><button className="primary" onClick={()=>onDecide?.(a,true)}>Allow</button>{a.rule&&<button title={`Allow this now, and from now on let "${a.rule}" run without asking in this project. Remove it in Project settings.`} onClick={()=>onDecide?.(a,true,undefined,true)}>Always allow {a.rule}</button>}<button onClick={()=>onDecide?.(a,false)}>Deny</button></div></div>)}

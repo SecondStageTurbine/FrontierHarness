@@ -1271,7 +1271,7 @@ class AgentRunner:
                 lead_prompt = build_prompt(visible, False, None, 'read', summary, rules=rules, memory=memory, environment=environment, board=board_text, composition=composition)
                 result = await teamwork.Team(self, tenant_id, project_id, session_id, message_id, config, mode, root).run(lead_prompt, objective)
             rounds = 0 if message.get('team') else 1 + (MAX_ESCALATIONS if adaptive_turn else 0)
-            spare = 2  # How many times a spent agent may hand this turn to another agent.
+            spare = 2  # How many times a turn can switch after a provider rejects it.
             while rounds > 0:
                 rounds -= 1
                 tried.add(config['id'])
@@ -1312,7 +1312,7 @@ class AgentRunner:
                                 result.input_tokens, result.output_tokens, result.cached_tokens = [t - b if t is not None and b is not None and t >= b else None
                                                                                                    for t, b in zip(result.totals, prior)]
                         except ProviderError as exc:
-                            if exc.exhausted:
+                            if exc.exhausted or exc.model_unavailable:
                                 raise
                             session['native'] = None
                             self.save_turn(tenant_id, session_id, message_id, session_fields={'native': None})
@@ -1320,25 +1320,24 @@ class AgentRunner:
                     if result is None:
                         result = await self.broker.invoke_agent(tenant_id, config, prompt, mode, root, turn_extras)
                 except ProviderError as exc:
-                    # Adaptive and automatically assigned team workers may route around an unavailable
-                    # or spent agent. A user's manual choice stays pinned and reports the failure instead
-                    # of silently changing the model, unless nobody is there to read it (a Slack turn).
-                    # An agent stopped after doing work is never handed over because its work is already in the folder.
-                    failover = ((adaptive_turn or message['routing'].get('unattended')) and exc.exhausted) or \
+                    # An account-level model rejection can hand off even when the model was picked manually.
+                    unavailable = exc.model_unavailable and not exc.worked
+                    failover = unavailable or ((adaptive_turn or message['routing'].get('unattended')) and exc.exhausted) or \
                                (bool(session.get('team_parent')) and (exc.exhausted or not exc.worked))
-                    following = await self.fallback(tenant_id, tried, None if exc.exhausted else config['provider'],
+                    following = await self.fallback(tenant_id, tried, None if exc.exhausted or unavailable else config['provider'],
                                                     (message.get('routing') or {}).get('requirements'), mode=mode) if failover and spare else None
+                    outcome = 'model unavailable for this account' if unavailable else 'out of usage' if exc.exhausted else 'could not run'
+                    if following is not None or unavailable:
+                        attempts.append({'id': config['id'], 'name': config['name'], 'outcome': outcome, 'reply': '', 'provider_failure': True})
                     if following is None:
-                        if exc.exhausted:
+                        if exc.exhausted or unavailable:
                             raise
                         error = str(exc)
                     else:
                         spare -= 1
                         rounds += 1
-                        outcome = 'out of usage' if exc.exhausted else 'could not run'
                         if 'context window' in str(exc):  # The task outgrew this model; its record should say so.
                             adaptive.record_outcome(self.store, tenant_id, config, failed=1, overflows=1)
-                        attempts.append({'id': config['id'], 'name': config['name'], 'outcome': outcome, 'reply': ''})
                         message['routing'].update(attempts=attempts, fallbacks=message['routing'].get('fallbacks', 0) + 1)
                         self.save_turn(tenant_id, session_id, message_id, routing=message['routing'])
                         handoff_text = adaptive.render_handoff(adaptive.handoff(session, message, attempts))
@@ -1392,7 +1391,7 @@ class AgentRunner:
                 status = 'failed'
             for attempt in attempts if adaptive_turn else []:
                 # An Adaptive turn that had to escalate counts against the agent that struggled; one that never ran (a missing sign-in) says nothing about it.
-                if attempt['outcome'] not in ('out of usage', 'could not run') and any(m['id'] == attempt['id'] for m in self.store.list(tenant_id, 'models')):
+                if not attempt.get('provider_failure') and any(m['id'] == attempt['id'] for m in self.store.list(tenant_id, 'models')):
                     adaptive.record_outcome(self.store, tenant_id, self.store.get(tenant_id, 'models', attempt['id']),
                                             **({'done': 1} if attempt['outcome'] == 'completed' else {'failed': 1}))
         except asyncio.CancelledError:
@@ -1487,7 +1486,7 @@ class AgentRunner:
                        cached_tokens=result.cached_tokens if result else None,
                        cost=self.cost(tenant_id, (result.served_by if result else None) or message.get('model_id'), result))
         if attempts and message.get('routing'):
-            message['routing']['attempts'] = [{k: v for k, v in a.items() if k not in ('reply', 'checks')} for a in attempts]
+            message['routing']['attempts'] = [{k: v for k, v in a.items() if k not in ('reply', 'checks', 'provider_failure')} for a in attempts]
         if result and result.blocked:
             message['sandbox_blocked'] = result.blocked[:30]
         if session.get('native') and status == 'complete':

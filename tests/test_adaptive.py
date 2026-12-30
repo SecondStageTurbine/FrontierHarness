@@ -6,7 +6,7 @@ import pytest
 from backend import adaptive
 from backend.adaptive import ADAPTIVE, TaskRequirements
 from backend.agent import AgentRunner
-from backend.broker import AgentResult, ProviderError
+from backend.broker import AgentResult, ProviderError, read_output
 from backend.schemas import ModelConfig
 from tests.harness import ScriptedAgent, open_project, setup_store, turn
 
@@ -23,6 +23,43 @@ def pick(text, models=FLEET, repo=None):
     requirements = adaptive.heuristic_requirements(text, repo or {'file_count': 40, 'languages': ['.py'], 'flagged': []})
     chosen, ranked = adaptive.choose(requirements, models)
     return requirements, chosen, ranked
+
+
+@pytest.mark.parametrize('selection,exit_code', [(ADAPTIVE, 1), ('codex_cli', 1), ('codex_cli', 0)])
+@pytest.mark.parametrize('has_alternative', [True, False])
+def test_codex_account_model_rejection_hands_off_to_any_eligible_agent(tmp_path, selection, exit_code, has_alternative):
+    store = setup_store(tmp_path/'state')
+    folder = tmp_path/'work'
+    folder.mkdir()
+    for model in store.list('tenant-a', 'models'):
+        if model['id'] == 'codex_cli':
+            model['model_name'] = 'gpt-6-sol'
+        else:
+            model['enabled'] = has_alternative and model['id'] == 'opencode_cli'
+        store.put('tenant-a', 'models', model)
+    rejection = "The 'gpt-6-sol' model is not supported when using Codex with a ChatGPT account."
+    stream = json.dumps({'type': 'turn.failed', 'error': {'message': rejection}})
+
+    async def respond(config, prompt, mode, root):
+        if config['id'] == 'codex_cli':
+            return read_output('codex_cli', exit_code, stream, '', prompt, tmp_path/'no-final')
+        assert mode == 'read'
+        assert 'Use Codex to review the project.' in prompt and 'HANDOFF FROM A PREVIOUS AGENT' in prompt
+        return AgentResult('Review complete.', 5, 5)
+
+    agent = ScriptedAgent(respond=respond)
+    runner = AgentRunner(store, agent)
+    project, session = open_project(store, runner, 'tenant-a', folder)
+    session = asyncio.run(turn(runner, store, 'tenant-a', project, session, 'Use Codex to review the project.', selection, 'read'))
+    reply = session['messages'][-1]
+    assert reply['routing']['attempts'][0]['outcome'] == 'model unavailable for this account'
+    if has_alternative:
+        assert [call['model_id'] for call in agent.calls] == ['codex_cli', 'opencode_cli']
+        assert reply['status'] == 'complete' and reply['model_id'] == 'opencode_cli'
+        assert reply['routing']['fallbacks'] == 1
+    else:
+        assert [call['model_id'] for call in agent.calls] == ['codex_cli']
+        assert reply['status'] == 'failed' and '/model' in reply['error']
 
 
 @pytest.mark.parametrize('text,expected', [

@@ -405,7 +405,7 @@ def resume_cli(store, tenant_id, project, source, key):
 
 INSTALL = {
     'claude_cli': {'install': 'irm https://claude.ai/install.ps1 | iex', 'signin': 'claude', 'models': ['sonnet', 'opus', 'haiku', 'fable'], 'default': 'sonnet'},
-    'codex_cli': {'install': 'npm install -g @openai/codex', 'signin': 'codex login', 'models': ['gpt-6-sol', 'gpt-6-astra', 'gpt-6-luna'], 'default': 'gpt-6-sol'},
+    'codex_cli': {'install': 'npm install -g @openai/codex', 'signin': 'codex login', 'models': ['gpt-6.2-sol', 'gpt-6-astra', 'gpt-6-luna'], 'default': 'gpt-6.2-sol'},
     'opencode_cli': {'install': 'npm install -g @opencode/cli', 'signin': 'opencode auth login', 'models': [], 'default': ''},
     'gemini_cli': {'install': 'Install the Antigravity CLI from https://antigravity.google', 'signin': 'agy', 'models': [], 'default': ''},
     'deepseek_harness': {'install': 'Install DeepSeek Harness from https://github.com/deepseek-ai/deepseek-harness', 'signin': 'Configure the headless profile in DeepSeek Harness', 'models': ['headless'], 'default': 'headless'},
